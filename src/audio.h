@@ -38,6 +38,7 @@ typedef struct {
   int vol_pending, mute_pending; /* requests in flight: e->vol / e->mute are ours until answered */
   gint64 appeared;     /* monotonic time it was announced as new, 0 = from the initial list */
   float last_balance;  /* restored when raising the volume from 0 */
+  gint64 placed;       /* monotonic time the entry got its current device (meters wait for it to settle) */
 } AuEntry;
 
 typedef void (*AuNewFn)(AuEntry *e); /* an entry appeared after the initial load (hotplug, new stream) */

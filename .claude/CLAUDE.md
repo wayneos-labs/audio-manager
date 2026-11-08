@@ -38,6 +38,6 @@ cmake -B build && cmake --build build
 - Config: `~/.config/audio-manager/config.ini` · log: `~/.local/state/audio-manager/events.log`
 - Aliases: `[aliases]` in config.ini, applied in audio.c `set_label()` (e->desc keeps the device's own name); `au_relabel()` after changes.
 - Per-app memory: `[app play:<app id>]` groups in config.ini; WirePlumber also restores stream volumes on its own.
-- Meters: PEAK_DETECT record streams (own source-outputs hidden). On PipeWire a sink's `monitor_source` = sink index. Null-sink monitors deliver no data here — test meters on real devices.
+- Meters: PEAK_DETECT record streams (own source-outputs hidden). pipewire-pulse 1.0.5 bug: if a monitored app stream vanishes while its meter is being created, the server sends an extra message and libpulse drops the connection → per-stream meters wait until the stream stayed 1 s on its output (`placed`), and meters still CREATING are never freed (orphaned until answered). On PipeWire a sink's `monitor_source` = sink index. Null-sink monitors deliver no data here — test meters on real devices.
 - notcurses 3.0.7: lone Esc arrives as Alt+next key (see bluetooth-manager `main.c`).
 - New deps need approval. Keep audio logic separable from UI.

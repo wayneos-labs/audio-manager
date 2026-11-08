@@ -129,11 +129,13 @@ static void entry_put(AuEntry *e, gboolean announce) {
     }
     e->appeared = old->appeared;
     e->last_balance = old->last_balance;
+    e->placed = old->device == e->device ? old->placed : g_get_monotonic_time();
     if (!e->codec) /* the codec arrives by its own message */
       e->codec = g_steal_pointer(&old->codec);
     entry_free(old);
     lists[e->kind]->pdata[pos] = e;
   } else {
+    e->placed = g_get_monotonic_time();
     if (announce)
       e->appeared = g_get_monotonic_time();
     g_ptr_array_add(lists[e->kind], e);
@@ -461,12 +463,30 @@ static void meter_read(pa_stream *s, size_t n, void *ud) {
   pa_stream_drop(s);
 }
 
+static void meter_close(pa_stream *s) {
+  pa_stream_set_read_callback(s, NULL, NULL);
+  pa_stream_set_state_callback(s, NULL, NULL);
+  pa_stream_disconnect(s);
+  pa_stream_unref(s);
+}
+
+/* A meter dropped while the server is still creating its stream: dropping
+ * it then makes libpulse treat the server's late answer as a protocol error
+ * and the whole connection fails (seen when a monitored app stream moves or
+ * ends right after its meter was requested). Keep it until the answer. */
+static void meter_orphan_state(pa_stream *s, void *ud) {
+  (void)ud;
+  pa_stream_state_t st = pa_stream_get_state(s);
+  if (st != PA_STREAM_CREATING && st != PA_STREAM_UNCONNECTED)
+    meter_close(s); /* ready → disconnect now; failed/terminated → just release */
+}
+
 static void meter_free(Meter *m) {
-  if (m->s) {
+  if (m->s && pa_stream_get_state(m->s) == PA_STREAM_CREATING) {
     pa_stream_set_read_callback(m->s, NULL, NULL);
-    pa_stream_set_state_callback(m->s, NULL, NULL);
-    pa_stream_disconnect(m->s);
-    pa_stream_unref(m->s);
+    pa_stream_set_state_callback(m->s, meter_orphan_state, NULL);
+  } else if (m->s) {
+    meter_close(m->s);
   }
   g_free(m);
 }
@@ -523,9 +543,22 @@ static guint32 meter_src(const AuEntry *e) {
 }
 
 /* creates/moves/drops meters to match the entry lists */
+#define METER_SETTLE_US (1000 * 1000)
+static guint settle_id;
+
+static gboolean meters_sync(gpointer ud);
+
+static gboolean meters_settled(gpointer ud) {
+  (void)ud;
+  settle_id = 0;
+  meters_schedule();
+  return G_SOURCE_REMOVE;
+}
+
 static gboolean meters_sync(gpointer ud) {
   (void)ud;
   sync_id = 0;
+  gboolean settle = FALSE;
   if (!metering) {
     for (int k = 0; k < AU_NKINDS; k++)
       g_hash_table_remove_all(meters[k]);
@@ -550,11 +583,23 @@ static gboolean meters_sync(gpointer ud) {
     for (guint i = 0; i < lists[k]->len; i++) {
       AuEntry *e = lists[k]->pdata[i];
       guint32 src = meter_src(e);
-      if (src != PA_INVALID_INDEX && !g_hash_table_contains(meters[k], GUINT_TO_POINTER(e->index)))
-        g_hash_table_insert(meters[k], GUINT_TO_POINTER(e->index),
-                            meter_new(src, k == AU_PLAYBACK ? e->index : PA_INVALID_INDEX));
+      if (src == PA_INVALID_INDEX || g_hash_table_contains(meters[k], GUINT_TO_POINTER(e->index)))
+        continue;
+      /* pipewire-pulse 1.0.5: if a monitored app stream vanishes while its
+       * meter is being created, the server sends one message too many and
+       * libpulse drops the whole connection. Apps often recreate or move
+       * streams right after appearing (e.g. when the default output
+       * changes), so wait until a stream has stayed on its output. */
+      if (k == AU_PLAYBACK && g_get_monotonic_time() - e->placed < METER_SETTLE_US) {
+        settle = TRUE;
+        continue;
+      }
+      g_hash_table_insert(meters[k], GUINT_TO_POINTER(e->index),
+                          meter_new(src, k == AU_PLAYBACK ? e->index : PA_INVALID_INDEX));
     }
   }
+  if (settle && !settle_id)
+    settle_id = g_timeout_add(METER_SETTLE_US / 1000 / 2, meters_settled, NULL);
   return G_SOURCE_REMOVE;
 }
 
