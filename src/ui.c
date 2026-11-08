@@ -193,11 +193,19 @@ static void box(int y, int x, int h, int w, uint32_t fg, uint32_t back, const ch
   }
 }
 
+/* Volume bar over 0..AU_MAX_PERCENT (bar widths are multiples of 3, so
+ * 100% falls on a cell boundary). Cells above 100% are peach when filled and
+ * dashed when empty, so the boost zone stays visible. */
 static void vol_bar(int y, int x, int w, int pct, gboolean mute) {
-  int full = MIN(pct, 100) * w / 100;
-  uint32_t col = mute ? C_DIM : pct > 100 ? C_PEACH : C_GREEN;
-  for (int i = 0; i < w; i++)
-    put(y, x + i, 1, i < full ? col : C_BORDER, i < full ? "━" : "─");
+  int full = (MIN(pct, AU_MAX_PERCENT) * w + AU_MAX_PERCENT / 2) / AU_MAX_PERCENT;
+  int unity = w * 100 / AU_MAX_PERCENT; /* cells up to 100% */
+  for (int i = 0; i < w; i++) {
+    gboolean boost = i >= unity;
+    if (i < full)
+      put(y, x + i, 1, mute ? C_DIM : boost ? C_PEACH : C_GREEN, "━");
+    else
+      put(y, x + i, 1, C_BORDER, boost ? "╌" : "─");
+  }
 }
 
 /* linear peak → 0..1 on a -60..0 dB scale */
@@ -344,6 +352,7 @@ void ui_set_search(const char *s) {
 }
 
 #define VOL_W 18   /* bar + percentage column */
+#define DBAR_W 18  /* details panel bars: 12 cells = 100%, 18 = 150% */
 #define METER_W 10 /* level meter left of it */
 
 /* row hits carry the entry index, not the list position: the list can change
@@ -466,11 +475,11 @@ static void level_row(Cursor *c, AuEntry *e) {
     return;
   int vx = label(c, "Level");
   float v = au_level(e);
-  meter(c->y, vx, 20, v, au_peak(e));
+  meter(c->y, vx, DBAR_W, v, au_peak(e));
   if (v > 0.001f)
-    putf(c->y++, vx + 21, c->w - 35, C_SUB, "%.1f dB", 20 * log10f(v));
+    putf(c->y++, vx + DBAR_W + 1, c->w - 15 - DBAR_W, C_SUB, "%.1f dB", 20 * log10f(v));
   else
-    put(c->y++, vx + 21, c->w - 35, C_DIM, "silent");
+    put(c->y++, vx + DBAR_W + 1, c->w - 15 - DBAR_W, C_DIM, "silent");
 }
 
 static void balance_row(Cursor *c, AuEntry *e) {
@@ -501,12 +510,12 @@ static void volume_rows(Cursor *c, AuEntry *e) {
     int vx = label(c, "Volume");
     int pct = au_percent(e);
     double db = pa_sw_volume_to_dB(pa_cvolume_max(&e->vol));
-    hit_slider(c->y, vx, 20, HIT_DVOL, 0, vx, 20);
-    vol_bar(c->y, vx, 20, pct, e->mute);
+    hit_slider(c->y, vx, DBAR_W, HIT_DVOL, 0, vx, DBAR_W);
+    vol_bar(c->y, vx, DBAR_W, pct, e->mute);
     if (db <= PA_DECIBEL_MININFTY)
-      putf(c->y++, vx + 21, c->w - 35, C_TEXT, "%d%%  -∞ dB", pct);
+      putf(c->y++, vx + DBAR_W + 1, c->w - 15 - DBAR_W, C_TEXT, "%d%%  -∞ dB", pct);
     else
-      putf(c->y++, vx + 21, c->w - 35, C_TEXT, "%d%%  %+.1f dB", pct, db);
+      putf(c->y++, vx + DBAR_W + 1, c->w - 15 - DBAR_W, C_TEXT, "%d%%  %+.1f dB", pct, db);
   }
   kv(c, "Mute", e->mute ? C_RED : C_DIM, e->mute ? "✖ muted" : "– no");
   balance_row(c, e);
@@ -519,9 +528,9 @@ static void volume_rows(Cursor *c, AuEntry *e) {
     put(c->y, c->x, 1, C_BLUE, f ? "›" : " ");
     put(c->y, c->x + 1, 12, f ? C_TEXT : C_SUB, pa_channel_position_to_pretty_string(e->map.map[i]));
     int vx = c->x + 14, pct = au_channel_percent(e, i);
-    hit_slider(c->y, vx, 20, HIT_DCH, i, vx, 20);
-    vol_bar(c->y, vx, 20, pct, e->mute);
-    putf(c->y++, vx + 21, c->w - 35, f ? C_TEXT : C_SUB, "%d%%", pct);
+    hit_slider(c->y, vx, DBAR_W, HIT_DCH, i, vx, DBAR_W);
+    vol_bar(c->y, vx, DBAR_W, pct, e->mute);
+    putf(c->y++, vx + DBAR_W + 1, c->w - 15 - DBAR_W, f ? C_TEXT : C_SUB, "%d%%", pct);
   }
 }
 
@@ -915,7 +924,7 @@ static gboolean same_hit(const Hit *a, const Hit *b) {
 }
 
 /* sets volume or balance from a column on the slider being dragged; outside
- * the bar it clamps, so dragging past the ends gives 0% / 100% / full L/R */
+ * the bar it clamps, so dragging past the ends gives 0% / 150% / full L/R */
 static void slide_to(int x) {
   AuEntry *e = au_find(slide_kind, slide_index);
   const Hit *h = &slide_hit;
@@ -926,8 +935,8 @@ static void slide_to(int x) {
     int cell = CLAMP(x - h->bar_x, 0, h->bar_w - 1), mid = h->bar_w / 2;
     ok = au_set_balance(e, roundf((float)(cell - mid) / mid * 10) / 10);
   } else {
-    /* cell i covers up to (i+1)/w of 100%; left of the bar is silence */
-    int pct = x < h->bar_x ? 0 : MIN(x - h->bar_x + 1, h->bar_w) * 100 / h->bar_w;
+    /* cell i covers up to (i+1)/w of the full range; left of the bar is silence */
+    int pct = x < h->bar_x ? 0 : MIN(x - h->bar_x + 1, h->bar_w) * AU_MAX_PERCENT / h->bar_w;
     pct = (pct + 2) / 5 * 5;
     ok = h->kind == HIT_DCH ? au_set_channel(e, h->value, pct) : au_set_volume(e, pct);
   }
