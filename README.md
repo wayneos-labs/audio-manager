@@ -11,6 +11,7 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 - **Mouse sliders**: click or drag the volume bars (list and details) and the balance track (details) to set them.
 - **Live level meters** for every output, input and app (peak detection, -60…0 dB, 1.5 s peak hold).
 - **Devices**: set the default output/input (`d`), move an app to another device (`d` on an app), switch ports such as speakers/headphones (`p`) and card profiles such as analog/HDMI/A2DP/HFP (`p` in Cards).
+- **Bluetooth codecs**: pick SBC, AAC, LDAC, aptX, … for a Bluetooth card (`Enter` in Cards → *Bluetooth codec…*); the details show the active one.
 - **Presets** (`P`): save the default devices, every device's volume, mute, balance and port and every card's profile under a name; apply one from the TUI or the tray menu.
 - **Per-app memory**: an app's last volume, mute, balance and device are restored when it starts playing or recording again.
 - **Hotplug auto-switch**: newly plugged-in hardware (USB, Bluetooth, HDMI) becomes the default.

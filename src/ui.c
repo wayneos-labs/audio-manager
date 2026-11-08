@@ -575,6 +575,8 @@ static void draw_details(int y, int x, int h, int w) {
   } else {
     kv(&c, "Name", C_SUB, e->name);
     kv(&c, "Profile", C_TEXT, au_option_desc(e, e->active));
+    if (e->bluez)
+      kv(&c, "Codec", e->codec ? C_TEXT : C_DIM, e->codec ? e->codec : "– (Enter → Bluetooth codec…)");
     options_rows(&c, e, "Profiles");
   }
   section(&c, "Technical");

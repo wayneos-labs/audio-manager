@@ -1,6 +1,7 @@
 #include "audio.h"
 #include "app.h"
 #include <pulse/glib-mainloop.h>
+#include <string.h>
 
 static pa_glib_mainloop *ml;
 static pa_context *ctx;
@@ -51,6 +52,7 @@ static void entry_free(AuEntry *e) {
   g_free(e->driver);
   g_free(e->app_id);
   g_free(e->active);
+  g_free(e->codec);
   g_ptr_array_unref(e->options);
   g_free(e);
 }
@@ -100,6 +102,8 @@ static void entry_put(AuEntry *e, gboolean announce) {
     }
     e->appeared = old->appeared;
     e->last_balance = old->last_balance;
+    if (!e->codec) /* the codec arrives by its own message */
+      e->codec = g_steal_pointer(&old->codec);
     entry_free(old);
     lists[e->kind]->pdata[pos] = e;
   } else {
@@ -226,11 +230,14 @@ static void source_output_cb(pa_context *c, const pa_source_output_info *i, int 
   entry_put(e, GPOINTER_TO_INT(ud));
 }
 
+static void codec_query(const AuEntry *card);
+
 static void card_cb(pa_context *c, const pa_card_info *i, int eol, void *ud) {
   (void)c;
   if (eol || !i)
     return;
   AuEntry *e = entry_new(AU_CARD, i->index);
+  e->bluez = g_strcmp0(prop(i->proplist, "device.api"), "bluez5") == 0;
   const char *desc = prop(i->proplist, PA_PROP_DEVICE_DESCRIPTION);
   e->name = g_strdup(i->name);
   e->label = g_strdup(desc ? desc : i->name);
@@ -240,6 +247,8 @@ static void card_cb(pa_context *c, const pa_card_info *i, int eol, void *ud) {
   if (i->active_profile2)
     e->active = g_strdup(i->active_profile2->name);
   entry_put(e, GPOINTER_TO_INT(ud));
+  if (e->bluez)
+    codec_query(e); /* changes with the profile */
 }
 
 static void server_cb(pa_context *c, const pa_server_info *i, void *ud) {
@@ -900,4 +909,147 @@ gboolean au_step_volume(AuEntry *e, int delta) {
   /* snap to the step grid so 37% → 40% / 35% */
   int pct = delta > 0 ? (cur / step + 1) * step : ((cur + step - 1) / step - 1) * step;
   return au_set_volume(e, pct);
+}
+
+/* ---------- Bluetooth codecs ---------- */
+
+/* pipewire-pulse answers messages to /card/<name>/bluez:
+ *   list-codecs  → [{"name":"sbc","description":"SBC"},...]  (for the active profile)
+ *   get-codec    → "sbc" or null
+ *   switch-codec "<name>" */
+
+typedef struct {
+  guint32 index;     /* card */
+  AuCodecsCb cb;     /* list-codecs only */
+  gpointer ud;
+  char *codec;       /* switch-codec: target, for the log */
+} CodecReq;
+
+static void codec_req_free(CodecReq *r) {
+  g_free(r->codec);
+  g_free(r);
+}
+
+static void codec_req_state(pa_operation *po, void *ud) {
+  CodecReq *r = ud;
+  if (pa_operation_get_state(po) != PA_OPERATION_CANCELLED)
+    return;
+  if (r->cb)
+    r->cb(NULL, r->ud);
+  codec_req_free(r);
+}
+
+static char *bluez_path(const AuEntry *card) {
+  return g_strdup_printf("/card/%s/bluez", card->name);
+}
+
+static gboolean codec_send(const AuEntry *card, const char *msg, const char *params,
+                           pa_context_string_cb_t cb, CodecReq *r) {
+  g_autofree char *path = bluez_path(card);
+  pa_operation *o = pa_context_send_message_to_object(ctx, path, msg, params, cb, r);
+  if (!o) {
+    codec_req_free(r);
+    return FALSE;
+  }
+  pa_operation_set_state_callback(o, codec_req_state, r);
+  pa_operation_unref(o);
+  return TRUE;
+}
+
+/* next "key":"value" string after p; returns the position after it */
+static const char *json_str(const char *p, const char *key, char **out) {
+  g_autofree char *needle = g_strdup_printf("\"%s\":\"", key);
+  const char *s = p ? strstr(p, needle) : NULL;
+  if (!s)
+    return NULL;
+  s += strlen(needle);
+  const char *e = strchr(s, '"');
+  if (!e)
+    return NULL;
+  *out = g_strndup(s, e - s);
+  return e + 1;
+}
+
+static void get_codec_cb(pa_context *c, int success, char *response, void *ud) {
+  (void)c;
+  CodecReq *r = ud;
+  AuEntry *card = au_find(AU_CARD, r->index);
+  if (success && card && response) {
+    g_free(card->codec);
+    /* "name" or null */
+    card->codec = response[0] == '"' ? g_strndup(response + 1, strcspn(response + 1, "\"")) : NULL;
+    app_dirty();
+  }
+  codec_req_free(r);
+}
+
+static void codec_query(const AuEntry *card) {
+  if (!ready || !card->bluez)
+    return;
+  CodecReq *r = g_new0(CodecReq, 1);
+  r->index = card->index;
+  codec_send(card, "get-codec", NULL, get_codec_cb, r);
+}
+
+static void list_codecs_cb(pa_context *c, int success, char *response, void *ud) {
+  (void)c;
+  CodecReq *r = ud;
+  GPtrArray *list = NULL;
+  if (success && response) {
+    list = g_ptr_array_new_with_free_func((GDestroyNotify)opt_free);
+    char *name, *desc;
+    for (const char *p = response; (p = json_str(p, "name", &name));) {
+      p = json_str(p, "description", &desc);
+      AuOption *o = g_new0(AuOption, 1);
+      o->name = name;
+      o->desc = desc ? desc : g_strdup(name);
+      o->available = TRUE;
+      g_ptr_array_add(list, o);
+      if (!p)
+        break;
+    }
+  }
+  r->cb(list, r->ud);
+  if (list)
+    g_ptr_array_unref(list);
+  codec_req_free(r);
+}
+
+void au_codecs_fetch(const AuEntry *card, AuCodecsCb cb, gpointer ud) {
+  if (!ready || !card->bluez) {
+    cb(NULL, ud);
+    return;
+  }
+  CodecReq *r = g_new0(CodecReq, 1);
+  r->index = card->index;
+  r->cb = cb;
+  r->ud = ud;
+  if (!codec_send(card, "list-codecs", NULL, list_codecs_cb, r))
+    cb(NULL, ud);
+}
+
+static void switch_codec_cb(pa_context *c, int success, char *response, void *ud) {
+  (void)response;
+  CodecReq *r = ud;
+  AuEntry *card = au_find(AU_CARD, r->index);
+  if (success)
+    app_log(LOG_OK, "%s: codec → %s", card ? card->label : "Bluetooth", r->codec);
+  else
+    app_log(LOG_ERR, "Switching codec to %s failed: %s", r->codec, pa_strerror(pa_context_errno(c)));
+  if (card)
+    codec_query(card);
+  codec_req_free(r);
+}
+
+gboolean au_set_codec(const AuEntry *card, const char *codec) {
+  if (!ready || !card->bluez || strchr(codec, '"'))
+    return FALSE;
+  CodecReq *r = g_new0(CodecReq, 1);
+  r->index = card->index;
+  r->codec = g_strdup(codec);
+  g_autofree char *param = g_strdup_printf("\"%s\"", codec);
+  if (codec_send(card, "switch-codec", param, switch_codec_cb, r))
+    return TRUE;
+  app_log(LOG_ERR, "Switching codec failed: %s", pa_strerror(pa_context_errno(ctx)));
+  return FALSE;
 }

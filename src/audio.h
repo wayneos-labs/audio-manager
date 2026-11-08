@@ -28,6 +28,8 @@ typedef struct {
   guint32 device; /* streams: sink/source index; devices: card index */
   guint32 monitor_src; /* outputs: their monitor source */
   char *active;   /* active port (devices) or profile (cards) */
+  gboolean bluez; /* cards: Bluetooth device (codec selection) */
+  char *codec;    /* bluez cards: active codec, NULL = unknown/none */
   GPtrArray *options; /* AuOption: ports or profiles */
   /* local state, kept when the server replaces the entry */
   int vol_pending, mute_pending; /* requests in flight: e->vol / e->mute are ours until answered */
@@ -82,3 +84,9 @@ typedef void (*AuModulesCb)(GPtrArray *mods, gpointer ud); /* AuModule, borrowed
 void au_modules_fetch(AuModulesCb cb, gpointer ud);
 gboolean au_load_module(const char *name, const char *args, const char *what); /* what: for the log */
 gboolean au_unload_module(guint32 index, const char *what);
+
+/* Bluetooth codecs of a bluez card for its active profile (AuOption list,
+ * borrowed; NULL: failed). The active one is card->codec. */
+typedef void (*AuCodecsCb)(GPtrArray *codecs, gpointer ud);
+void au_codecs_fetch(const AuEntry *card, AuCodecsCb cb, gpointer ud);
+gboolean au_set_codec(const AuEntry *card, const char *codec);

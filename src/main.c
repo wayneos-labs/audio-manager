@@ -468,7 +468,41 @@ static void device_action(AuEntry *e) {
 
 /* ---------- entry menu ---------- */
 
-enum { A_DEFAULT, A_MOVE, A_OPTION, A_MUTE, A_RESET, A_CENTER };
+/* ---------- Bluetooth codec ---------- */
+
+static void codec_cb(int idx, gpointer ud) {
+  MenuCtx *c = ud;
+  AuEntry *card = ctx_entry(c);
+  if (idx >= 0 && card)
+    au_set_codec(card, c->args->pdata[idx]);
+}
+
+static void codec_show(GPtrArray *codecs, gpointer ud) {
+  AuEntry *card = au_find(AU_CARD, GPOINTER_TO_UINT(ud));
+  if (!card)
+    return;
+  if (!codecs || !codecs->len) {
+    app_log(LOG_WARN, "%s: no codecs to choose from (needs an audio profile such as A2DP)", card->label);
+    return;
+  }
+  MenuCtx *c = ctx_new(card);
+  GPtrArray *l = g_ptr_array_new();
+  int sel = 0;
+  for (guint i = 0; i < codecs->len; i++) {
+    AuOption *o = codecs->pdata[i];
+    gboolean act = g_strcmp0(o->name, card->codec) == 0;
+    if (act)
+      sel = i;
+    ctx_add(c, l, 0, o->name, "%s %s", act ? "●" : "○", o->desc);
+  }
+  ctx_show(c, l, "Bluetooth codec", card->label, sel, codec_cb);
+}
+
+static void codec_menu(AuEntry *card) {
+  au_codecs_fetch(card, codec_show, GUINT_TO_POINTER(card->index));
+}
+
+enum { A_DEFAULT, A_MOVE, A_OPTION, A_MUTE, A_RESET, A_CENTER, A_CODEC };
 
 static void entry_menu_cb(int idx, gpointer ud) {
   MenuCtx *c = ud;
@@ -479,6 +513,7 @@ static void entry_menu_cb(int idx, gpointer ud) {
   case A_DEFAULT: set_default(e); break;
   case A_MOVE: move_menu(e); break;
   case A_OPTION: option_menu(e); break;
+  case A_CODEC: codec_menu(e); break;
   case A_MUTE: toggle_mute(e); break;
   case A_RESET:
     if (au_set_volume(e, 100))
@@ -501,6 +536,8 @@ static void entry_menu(AuEntry *e) {
     ctx_add(c, l, A_DEFAULT, NULL, "Set as default");
   if (e->kind == AU_CARD || e->options->len > 1)
     ctx_add(c, l, A_OPTION, NULL, e->kind == AU_CARD ? "Profile…" : "Port…");
+  if (e->kind == AU_CARD && e->bluez)
+    ctx_add(c, l, A_CODEC, NULL, "Bluetooth codec…");
   if (e->has_vol) {
     ctx_add(c, l, A_MUTE, NULL, e->mute ? "Unmute" : "Mute");
     ctx_add(c, l, A_RESET, NULL, "Volume 100%%");
