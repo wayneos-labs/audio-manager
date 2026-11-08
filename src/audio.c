@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "app.h"
+#include <pulse/ext-stream-restore.h>
 #include <pulse/glib-mainloop.h>
 #include <string.h>
 
@@ -251,6 +252,74 @@ static void card_cb(pa_context *c, const pa_card_info *i, int eol, void *ud) {
     codec_query(e); /* changes with the profile */
 }
 
+/* ---------- System sounds (stream-restore role "event") ---------- */
+
+#define EVENT_ROLE "sink-input-by-media-role:event"
+
+static AuEntry *event_entry(const pa_channel_map *map, const pa_cvolume *vol, gboolean mute, const char *device) {
+  AuEntry *e = entry_new(AU_PLAYBACK, AU_EVENT_INDEX);
+  e->role = TRUE;
+  e->label = g_strdup("System sounds");
+  e->name = g_strdup("Alerts and notification sounds");
+  e->has_vol = TRUE;
+  e->map = *map;
+  e->vol = *vol;
+  e->mute = mute;
+  e->active = g_strdup(device);
+  return e;
+}
+
+static void event_cb(pa_context *c, const pa_ext_stream_restore_info *i, int eol, void *ud) {
+  (void)c;
+  gboolean *found = ud;
+  if (!eol && i) {
+    if (g_strcmp0(i->name, EVENT_ROLE) == 0 && pa_channel_map_valid(&i->channel_map) &&
+        i->volume.channels == i->channel_map.channels) {
+      *found = TRUE;
+      entry_put(event_entry(&i->channel_map, &i->volume, i->mute, i->device), FALSE);
+    }
+    return;
+  }
+  if (eol > 0 && !*found && !au_find(AU_PLAYBACK, AU_EVENT_INDEX)) {
+    /* nothing stored yet: show the default, writing it creates the entry */
+    pa_channel_map map;
+    pa_cvolume vol;
+    pa_channel_map_init_stereo(&map);
+    pa_cvolume_reset(&vol, map.channels);
+    entry_put(event_entry(&map, &vol, FALSE, NULL), FALSE);
+  }
+  g_free(found);
+}
+
+static void event_read(void) {
+  pa_operation *o = pa_ext_stream_restore_read(ctx, event_cb, g_new0(gboolean, 1));
+  if (o)
+    pa_operation_unref(o); /* not supported by the server: no System sounds entry */
+}
+
+/* pipewire-pulse applies stream-restore writes asynchronously: a read right
+ * after a write or its change notification still returns the old value */
+static guint event_timer;
+
+static gboolean event_read_now(gpointer ud) {
+  (void)ud;
+  event_timer = 0;
+  if (ready)
+    event_read();
+  return G_SOURCE_REMOVE;
+}
+
+static void event_read_later(void) {
+  if (event_timer)
+    g_source_remove(event_timer);
+  event_timer = g_timeout_add(300, event_read_now, NULL);
+}
+
+static void event_changed(pa_context *c, void *ud) {
+  (void)c; (void)ud;
+  event_read_later();
+}
+
 static void server_cb(pa_context *c, const pa_server_info *i, void *ud) {
   (void)c; (void)ud;
   if (!i)
@@ -269,9 +338,16 @@ static void server_cb(pa_context *c, const pa_server_info *i, void *ud) {
 
 /* ---------- queries & events ---------- */
 
+static void event_read(void);
+static void event_read_later(void);
+
 static void query(AuKind k, guint32 index, gboolean announce) {
   void *ud = GINT_TO_POINTER(announce);
   pa_operation *o = NULL;
+  if (k == AU_PLAYBACK && index == AU_EVENT_INDEX) {
+    event_read_later();
+    return;
+  }
   switch (k) {
   case AU_OUTPUT: o = pa_context_get_sink_info_by_index(ctx, index, sink_cb, ud); break;
   case AU_INPUT: o = pa_context_get_source_info_by_index(ctx, index, source_cb, ud); break;
@@ -487,6 +563,9 @@ static void state_cb(pa_context *c, void *ud) {
     ready_time = g_get_monotonic_time();
     retry_logged = FALSE;
     load_all();
+    pa_ext_stream_restore_set_subscribe_cb(ctx, event_changed, NULL);
+    pa_operation_unref(pa_ext_stream_restore_subscribe(ctx, 1, NULL, NULL));
+    event_read();
     break;
   case PA_CONTEXT_FAILED:
   case PA_CONTEXT_TERMINATED:
@@ -693,10 +772,19 @@ static gboolean op(pa_operation *po, Op *u) {
   return TRUE;
 }
 
+/* System sounds live in the stream-restore database, not on a stream */
+static pa_operation *event_write(const AuEntry *e, const pa_cvolume *v, gboolean mute, Op *u) {
+  pa_ext_stream_restore_info info = {
+    .name = EVENT_ROLE, .channel_map = e->map, .volume = *v, .device = e->active, .mute = mute,
+  };
+  return pa_ext_stream_restore_write(ctx, PA_UPDATE_REPLACE, &info, 1, TRUE, op_cb, u);
+}
+
 static gboolean apply_volume(AuEntry *e, pa_cvolume v) {
   Op *u = op_new("Volume change", OP_VOL, e);
   pa_operation *o = NULL;
-  switch (e->kind) {
+  switch (e->role ? AU_NKINDS : e->kind) {
+  case AU_NKINDS: o = event_write(e, &v, e->mute, u); break;
   case AU_OUTPUT: o = pa_context_set_sink_volume_by_index(ctx, e->index, &v, op_cb, u); break;
   case AU_INPUT: o = pa_context_set_source_volume_by_index(ctx, e->index, &v, op_cb, u); break;
   case AU_PLAYBACK: o = pa_context_set_sink_input_volume(ctx, e->index, &v, op_cb, u); break;
@@ -760,7 +848,8 @@ gboolean au_set_mute(AuEntry *e, gboolean mute) {
     return FALSE;
   Op *u = op_new(mute ? "Mute" : "Unmute", OP_MUTE, e);
   pa_operation *o = NULL;
-  switch (e->kind) {
+  switch (e->role ? AU_NKINDS : e->kind) {
+  case AU_NKINDS: o = event_write(e, &e->vol, mute, u); break;
   case AU_OUTPUT: o = pa_context_set_sink_mute_by_index(ctx, e->index, mute, op_cb, u); break;
   case AU_INPUT: o = pa_context_set_source_mute_by_index(ctx, e->index, mute, op_cb, u); break;
   case AU_PLAYBACK: o = pa_context_set_sink_input_mute(ctx, e->index, mute, op_cb, u); break;

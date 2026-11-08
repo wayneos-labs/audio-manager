@@ -7,6 +7,7 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 - **Five views** (`Tab`, `Shift+Tab`, `1`–`5` or click a header tab): Playback (apps), Recording (apps), Outputs, Inputs, Cards. Lists update live; the default device is marked `●` and sorted first.
 - **Volume & mute**: `+`/`-` in 5% steps up to 150% (bars span 0–150%, the dashed part is above 100%), `m` mutes, mouse wheel over a volume bar changes it. Per-channel volumes and dB are shown in the details.
 - **Balance** (`<`/`>`): shift left/right in 10% steps, center from the menu.
+- **System sounds**: the first Playback entry sets the volume and mute of alert and notification sounds (the same setting as GNOME's "Alert sounds").
 - **Per-channel volume**: the details panel has a slider per channel (front left/right, surround, LFE, …); `c` picks one channel for `+`/`-`.
 - **Mouse sliders**: click or drag the volume bars (list and details) and the balance track (details) to set them.
 - **Live level meters** for every output, input and app (peak detection, -60…0 dB, `▪` marks the 1.5 s peak hold).

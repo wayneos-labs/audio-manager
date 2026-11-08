@@ -403,6 +403,8 @@ static void move_cb(int idx, gpointer ud) {
 }
 
 static void move_menu(AuEntry *e) {
+  if (e->role)
+    return; /* System sounds follow the default output */
   GPtrArray *devs = au_list(e->kind == AU_PLAYBACK ? AU_OUTPUT : AU_INPUT);
   MenuCtx *c = ctx_new(e);
   GPtrArray *l = g_ptr_array_new();
@@ -531,7 +533,7 @@ static void entry_menu(AuEntry *e) {
   MenuCtx *c = ctx_new(e);
   GPtrArray *l = g_ptr_array_new();
   gboolean stream = e->kind == AU_PLAYBACK || e->kind == AU_RECORDING;
-  if (stream)
+  if (stream && !e->role)
     ctx_add(c, l, A_MOVE, NULL, e->kind == AU_PLAYBACK ? "Play on…" : "Record from…");
   if ((e->kind == AU_OUTPUT || e->kind == AU_INPUT) && !au_is_default(e))
     ctx_add(c, l, A_DEFAULT, NULL, "Set as default");

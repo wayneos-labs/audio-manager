@@ -248,6 +248,8 @@ static gboolean visible_entry(AuEntry *e) {
 
 static gint entry_cmp(gconstpointer a, gconstpointer b) {
   AuEntry *x = *(AuEntry **)a, *y = *(AuEntry **)b;
+  if (x->role != y->role)
+    return x->role ? -1 : 1; /* System sounds on top */
   if (au_is_default(x) != au_is_default(y))
     return au_is_default(x) ? -1 : 1;
   int c = g_utf8_collate(x->label, y->label);
@@ -562,7 +564,12 @@ static void draw_details(int y, int x, int h, int w) {
   put(c.y++, c.x, c.w, C_TEXT, e->label);
   bold(FALSE);
 
-  if (e->kind <= AU_RECORDING) {
+  if (e->role) {
+    kv(&c, "Covers", C_TEXT, e->name);
+    kv(&c, "Stored in", C_SUB, "stream-restore (same as GNOME's \"Alert sounds\")");
+    section(&c, "Volume");
+    volume_rows(&c, e);
+  } else if (e->kind <= AU_RECORDING) {
     kv(&c, "Media", C_TEXT, e->name);
     const char *dev = au_device_label(e);
     kv(&c, e->kind == AU_PLAYBACK ? "Output" : "Input", C_TEXT, dev ? dev : "?");

@@ -3,6 +3,7 @@
 #include <pulse/pulseaudio.h>
 
 #define AU_MAX_PERCENT 150
+#define AU_EVENT_INDEX 0xFFFFFFFEu /* the "System sounds" pseudo-entry in Playback */
 #define AU_SETTLE_US (5 * G_USEC_PER_SEC) /* hotplug window and reconnect grace period */
 
 /* order matches the UI views */
@@ -29,6 +30,7 @@ typedef struct {
   guint32 monitor_src; /* outputs: their monitor source */
   char *active;   /* active port (devices) or profile (cards) */
   gboolean bluez; /* cards: Bluetooth device (codec selection) */
+  gboolean role;  /* playback pseudo-entry for a stream role (System sounds); active = its device */
   char *codec;    /* bluez cards: active codec, NULL = unknown/none */
   GPtrArray *options; /* AuOption: ports or profiles */
   /* local state, kept when the server replaces the entry */
