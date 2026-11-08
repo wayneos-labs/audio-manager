@@ -1,0 +1,978 @@
+#include "ui.h"
+#include "app.h"
+#include "audio.h"
+#include <math.h>
+#include <stdarg.h>
+#include <string.h>
+
+/* Catppuccin Mocha */
+#define C_BG     0x1e1e2e
+#define C_SURF   0x313244
+#define C_SEL    0x45475a
+#define C_BORDER 0x585b70
+#define C_TEXT   0xcdd6f4
+#define C_SUB    0xa6adc8
+#define C_DIM    0x6c7086
+#define C_BLUE   0x89b4fa
+#define C_GREEN  0xa6e3a1
+#define C_YELLOW 0xf9e2af
+#define C_RED    0xf38ba8
+#define C_MAUVE  0xcba6f7
+#define C_TEAL   0x94e2d5
+#define C_PEACH  0xfab387
+#define C_HOVER  0x3a3c50
+
+static struct notcurses *nc;
+static struct ncplane *P;
+
+static guint32 sel_id;   /* selected entry's index, follows it across list changes */
+static gboolean have_sel;
+static int sel_idx;
+static int scroll;
+static int view;
+static char *search;
+static const char *view_names[] = {"Playback", "Recording", "Outputs", "Inputs", "Cards"};
+
+typedef enum { M_MENU, M_PROMPT, M_INFO } ModalKind;
+
+typedef struct {
+  ModalKind kind;
+  char *title, *text, *tag;
+  GPtrArray *items;
+  int sel;
+  GString *input;
+  gboolean numeric;
+  MenuCb mcb;
+  PromptCb pcb;
+  gpointer ud;
+  GDestroyNotify free_ud;
+} Modal;
+
+static GPtrArray *modals;
+
+/* Mouse: clickable regions are registered while drawing each frame. */
+typedef enum { HIT_KEY, HIT_ROW, HIT_VOL, HIT_ITEM, HIT_MODAL } HitKind;
+
+typedef struct {
+  int y, x, h, w;
+  HitKind kind;
+  int value; /* key code, list index or menu item index */
+} Hit;
+
+static GArray *hits;
+static int mouse_y = -1, mouse_x = -1;
+static gboolean mouse_inert; /* a modal covers the screen: no hover below it */
+static Hit last_hover;
+static gboolean have_hover;
+static gboolean button_down;
+
+/* ---------- drawing primitives ---------- */
+
+static int char_w(gunichar c) {
+  if (g_unichar_iszerowidth(c))
+    return 0;
+  return g_unichar_iswide(c) ? 2 : 1;
+}
+
+static int text_w(const char *s) {
+  int w = 0;
+  for (const char *p = s; p && *p; p = g_utf8_next_char(p))
+    w += char_w(g_utf8_get_char(p));
+  return w;
+}
+
+/* bytes of s that fit into cols columns */
+static int fit(const char *s, int cols, int *width) {
+  int w = 0;
+  const char *p = s;
+  while (*p) {
+    int cw = char_w(g_utf8_get_char(p));
+    if (w + cw > cols)
+      break;
+    w += cw;
+    p = g_utf8_next_char(p);
+  }
+  if (width)
+    *width = w;
+  return p - s;
+}
+
+static void hit_add(int y, int x, int h, int w, HitKind kind, int value) {
+  Hit hit = {y, x, h, w, kind, value};
+  g_array_append_val(hits, hit);
+}
+
+static gboolean hovered(int y, int x, int h, int w) {
+  return !mouse_inert && mouse_y >= y && mouse_y < y + h && mouse_x >= x && mouse_x < x + w;
+}
+
+static const Hit *hit_at(int y, int x) {
+  for (guint i = hits ? hits->len : 0; i > 0; i--) { /* topmost = registered last */
+    const Hit *h = &g_array_index(hits, Hit, i - 1);
+    if (y >= h->y && y < h->y + h->h && x >= h->x && x < h->x + h->w)
+      return h;
+  }
+  return NULL;
+}
+
+static void bg(uint32_t c) { ncplane_set_bg_rgb(P, c); }
+static void bold(gboolean on) { ncplane_set_styles(P, on ? NCSTYLE_BOLD : NCSTYLE_NONE); }
+
+static int put(int y, int x, int maxw, uint32_t fg, const char *s) {
+  if (!s || maxw <= 0)
+    return 0;
+  int w;
+  int bytes = fit(s, maxw, &w);
+  if (!bytes)
+    return 0;
+  ncplane_set_fg_rgb(P, fg);
+  ncplane_putnstr_yx(P, y, x, bytes, s);
+  return w;
+}
+
+G_GNUC_PRINTF(5, 6)
+static int putf(int y, int x, int maxw, uint32_t fg, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  g_autofree char *s = g_strdup_vprintf(fmt, ap);
+  va_end(ap);
+  return put(y, x, maxw, fg, s);
+}
+
+/* text that sends `key` when clicked; highlighted while hovered */
+static int put_link(int y, int x, int maxw, uint32_t fg, uint32_t back, const char *s, uint32_t key) {
+  int w = MIN(text_w(s), maxw);
+  gboolean hov = hovered(y, x, 1, w);
+  if (w > 0)
+    hit_add(y, x, 1, w, HIT_KEY, key);
+  bg(hov ? C_SEL : back);
+  int n = put(y, x, maxw, hov ? C_TEXT : fg, s);
+  bg(back);
+  return n;
+}
+
+static void fill(int y, int x, int h, int w, uint32_t color) {
+  bg(color);
+  ncplane_set_fg_rgb(P, C_TEXT);
+  for (int r = 0; r < h; r++)
+    for (int c = 0; c < w; c++)
+      ncplane_putchar_yx(P, y + r, x + c, ' ');
+}
+
+static void box(int y, int x, int h, int w, uint32_t fg, uint32_t back, const char *title, uint32_t tfg) {
+  uint64_t ch = 0;
+  ncchannels_set_fg_rgb(&ch, fg);
+  ncchannels_set_bg_rgb(&ch, back);
+  ncplane_cursor_move_yx(P, y, x);
+  ncplane_rounded_box(P, 0, ch, y + h - 1, x + w - 1, 0);
+  if (title) {
+    bg(back);
+    bold(TRUE);
+    put(y, x + 2, w - 4, tfg, title);
+    bold(FALSE);
+  }
+}
+
+static void vol_bar(int y, int x, int w, int pct, gboolean mute) {
+  int full = MIN(pct, 100) * w / 100;
+  uint32_t col = mute ? C_DIM : pct > 100 ? C_PEACH : C_GREEN;
+  for (int i = 0; i < w; i++)
+    put(y, x + i, 1, i < full ? col : C_BORDER, i < full ? "━" : "─");
+}
+
+/* linear peak → 0..1 on a -60..0 dB scale */
+static float level_frac(float v) {
+  return v <= 0.001f ? 0 : CLAMP((20 * log10f(v) + 60) / 60, 0, 1);
+}
+
+/* horizontal level meter with 1/8-cell resolution; green, yellow above -12 dB, red above -3 dB */
+static void meter(int y, int x, int w, float v) {
+  static const char *part[] = {"", "▏", "▎", "▍", "▌", "▋", "▊", "▉"};
+  int eighths = (int)(level_frac(v) * w * 8 + 0.5f);
+  for (int i = 0; i < w; i++) {
+    float pos = (i + 1.0f) / w;
+    uint32_t col = pos > 0.95f ? C_RED : pos > 0.8f ? C_YELLOW : C_GREEN;
+    int n = CLAMP(eighths - i * 8, 0, 8);
+    if (n == 8)
+      put(y, x + i, 1, col, "█");
+    else if (n)
+      put(y, x + i, 1, col, part[n]);
+    else
+      put(y, x + i, 1, C_SEL, "·");
+  }
+}
+
+/* ---------- list ---------- */
+
+static gboolean match(const char *s, const char *needle) {
+  if (!s)
+    return FALSE;
+  g_autofree char *hay = g_utf8_casefold(s, -1);
+  return strstr(hay, needle) != NULL;
+}
+
+static gboolean visible_entry(AuEntry *e) {
+  if (e->monitor)
+    return FALSE;
+  if (!search)
+    return TRUE;
+  g_autofree char *needle = g_utf8_casefold(search, -1);
+  return match(e->label, needle) || match(e->name, needle) || match(e->binary, needle);
+}
+
+static gint entry_cmp(gconstpointer a, gconstpointer b) {
+  AuEntry *x = *(AuEntry **)a, *y = *(AuEntry **)b;
+  if (au_is_default(x) != au_is_default(y))
+    return au_is_default(x) ? -1 : 1;
+  int c = g_utf8_collate(x->label, y->label);
+  return c ? c : (int)x->index - (int)y->index;
+}
+
+static GPtrArray *visible(void) {
+  GPtrArray *all = au_list(view);
+  GPtrArray *out = g_ptr_array_new();
+  for (guint i = 0; i < all->len; i++)
+    if (visible_entry(all->pdata[i]))
+      g_ptr_array_add(out, all->pdata[i]);
+  g_ptr_array_sort(out, entry_cmp);
+  return out;
+}
+
+static void select_idx(GPtrArray *list, int idx) {
+  if (!list->len) {
+    have_sel = FALSE;
+    sel_idx = 0;
+    return;
+  }
+  sel_idx = CLAMP(idx, 0, (int)list->len - 1);
+  sel_id = ((AuEntry *)list->pdata[sel_idx])->index;
+  have_sel = TRUE;
+}
+
+/* keeps the selection on the same entry while the list changes */
+static int sync_sel(GPtrArray *list) {
+  for (guint i = 0; have_sel && i < list->len; i++)
+    if (((AuEntry *)list->pdata[i])->index == sel_id) {
+      sel_idx = i;
+      return i;
+    }
+  select_idx(list, sel_idx); /* entry vanished: keep position */
+  return list->len ? sel_idx : -1;
+}
+
+AuEntry *ui_selected(void) {
+  g_autoptr(GPtrArray) list = visible();
+  int i = sync_sel(list);
+  return i >= 0 ? list->pdata[i] : NULL;
+}
+
+void ui_move(int delta) {
+  g_autoptr(GPtrArray) list = visible();
+  int i = sync_sel(list);
+  if (i >= 0)
+    select_idx(list, i + delta);
+  app_dirty();
+}
+
+void ui_cycle_view(void) {
+  view = (view + 1) % G_N_ELEMENTS(view_names);
+  have_sel = FALSE;
+  sel_idx = scroll = 0;
+  app_dirty();
+}
+
+void ui_set_search(const char *s) {
+  g_free(search);
+  search = s && *s ? g_strdup(s) : NULL;
+  app_dirty();
+}
+
+#define VOL_W 18   /* bar + percentage column */
+#define METER_W 10 /* level meter left of it */
+
+static void draw_row(int y, int x, int w, AuEntry *e, int idx, gboolean sel) {
+  hit_add(y, x, 1, w, HIT_ROW, idx);
+  uint32_t back = sel ? C_SEL : hovered(y, x, 1, w) ? C_HOVER : C_BG;
+  fill(y, x, 1, w, back);
+  bg(back);
+  if (sel)
+    put(y, x, 1, C_BLUE, "▌");
+  gboolean def = au_is_default(e);
+  if (def)
+    put(y, x + 2, 1, C_GREEN, "●");
+
+  int right = e->kind == AU_CARD ? MIN(w / 2, 32) : METER_W + 1 + VOL_W;
+  int nw = w - 4 - right - 1;
+  bold(def);
+  int n = put(y, x + 4, nw, e->corked ? C_SUB : C_TEXT, e->label);
+  bold(FALSE);
+  if (e->kind <= AU_RECORDING && e->name && !g_str_equal(e->name, e->label))
+    putf(y, x + 4 + n, nw - n, C_DIM, " · %s", e->name);
+
+  int rx = x + w - right;
+  if (e->kind == AU_CARD) {
+    const char *p = au_option_desc(e, e->active);
+    int pw = MIN(text_w(p), right);
+    put(y, x + w - pw - 1, pw, C_SUB, p);
+    return;
+  }
+  meter(y, rx, METER_W, au_level(e));
+  rx += METER_W + 1;
+  if (e->has_vol) {
+    hit_add(y, rx, 1, VOL_W, HIT_VOL, idx); /* wheel here changes the volume */
+    vol_bar(y, rx, 12, au_percent(e), e->mute);
+    if (e->mute)
+      put(y, rx + 13, 5, C_RED, "mute");
+    else
+      putf(y, rx + 13, 5, au_percent(e) > 100 ? C_PEACH : C_TEXT, "%3d%%", au_percent(e));
+  }
+}
+
+static void draw_list(int y, int x, int h, int w) {
+  g_autoptr(GPtrArray) list = visible();
+  int n = list->len;
+  GString *t = g_string_new(NULL);
+  g_string_printf(t, " %s %d ", view_names[view], n);
+  if (search)
+    g_string_append_printf(t, "· /%s ", search);
+  g_autofree char *title = g_string_free(t, FALSE);
+  bg(C_BG);
+  box(y, x, h, w, C_BORDER, C_BG, NULL, 0);
+  bold(TRUE);
+  put_link(y, x + 2, w - 4, C_BLUE, C_BG, title, NCKEY_TAB);
+  bold(FALSE);
+
+  int inner = h - 3;
+  bg(C_BG);
+  put(y + 1, x + 2, w - 4, C_DIM, "   Name");
+  if (view == AU_CARD) {
+    put(y + 1, x + w - 1 - VOL_W, VOL_W, C_DIM, "Profile");
+  } else {
+    put(y + 1, x + w - 2 - VOL_W - METER_W, METER_W, C_DIM, "Level");
+    put(y + 1, x + w - 1 - VOL_W, VOL_W, C_DIM, "Volume");
+  }
+
+  if (!n) {
+    const char *msg = search ? "No matches — Esc: clear search"
+                    : !au_ready() ? "Not connected to the sound server"
+                    : view <= AU_RECORDING ? "No app is using audio right now" : "Nothing here";
+    put(y + h / 2, x + MAX(2, (w - text_w(msg)) / 2), w - 4, C_DIM, msg);
+    return;
+  }
+  int sel = sync_sel(list);
+  if (sel < scroll)
+    scroll = sel;
+  if (sel >= scroll + inner)
+    scroll = sel - inner + 1;
+  scroll = CLAMP(scroll, 0, MAX(0, n - inner));
+  for (int i = 0; i < inner && scroll + i < n; i++)
+    draw_row(y + 2 + i, x + 1, w - 2, list->pdata[scroll + i], scroll + i, scroll + i == sel);
+  if (n > inner) {
+    bg(C_BG);
+    putf(y + h - 1, x + w - 12, 10, C_DIM, " %d/%d ", sel + 1, n);
+  }
+}
+
+/* ---------- details ---------- */
+
+typedef struct {
+  int y, x, w, bottom;
+} Cursor;
+
+static gboolean row_ok(Cursor *c) { return c->y < c->bottom; }
+
+static void section(Cursor *c, const char *title) {
+  if (c->y > 0 && row_ok(c))
+    c->y++;
+  if (!row_ok(c))
+    return;
+  bold(TRUE);
+  put(c->y++, c->x, c->w, C_MAUVE, title);
+  bold(FALSE);
+}
+
+static int label(Cursor *c, const char *l) {
+  put(c->y, c->x + 1, 12, C_SUB, l);
+  return c->x + 14;
+}
+
+static void kv(Cursor *c, const char *l, uint32_t col, const char *v) {
+  if (!row_ok(c) || !v)
+    return;
+  int vx = label(c, l);
+  put(c->y++, vx, c->w - 14, col, v);
+}
+
+static void level_row(Cursor *c, AuEntry *e) {
+  if (!row_ok(c))
+    return;
+  int vx = label(c, "Level");
+  float v = au_level(e);
+  meter(c->y, vx, 20, v);
+  if (v > 0.001f)
+    putf(c->y++, vx + 21, c->w - 35, C_SUB, "%.1f dB", 20 * log10f(v));
+  else
+    put(c->y++, vx + 21, c->w - 35, C_DIM, "silent");
+}
+
+static void balance_row(Cursor *c, AuEntry *e) {
+  if (!au_can_balance(e) || !row_ok(c))
+    return;
+  int vx = label(c, "Balance");
+  float b = au_balance(e);
+  int pos = (int)lroundf((b + 1) / 2 * 18);
+  put(c->y, vx, 1, C_SUB, "L");
+  for (int i = 0; i < 19; i++)
+    put(c->y, vx + 2 + i, 1, i == pos ? C_BLUE : i == 9 ? C_DIM : C_BORDER, i == pos ? "●" : i == 9 ? "┼" : "─");
+  put(c->y, vx + 22, 1, C_SUB, "R");
+  int pct = (int)lroundf(fabsf(b) * 100);
+  if (pct)
+    putf(c->y++, vx + 25, c->w - 39, C_TEXT, "%d%% %s", pct, b < 0 ? "left" : "right");
+  else
+    put(c->y++, vx + 25, c->w - 39, C_DIM, "center");
+}
+
+static void volume_rows(Cursor *c, AuEntry *e) {
+  level_row(c, e);
+  if (!e->has_vol) {
+    kv(c, "Volume", C_DIM, "fixed (not adjustable)");
+    return;
+  }
+  if (row_ok(c)) {
+    int vx = label(c, "Volume");
+    int pct = au_percent(e);
+    double db = pa_sw_volume_to_dB(pa_cvolume_max(&e->vol));
+    vol_bar(c->y, vx, 20, pct, e->mute);
+    if (db <= PA_DECIBEL_MININFTY)
+      putf(c->y++, vx + 21, c->w - 35, C_TEXT, "%d%%  -∞ dB", pct);
+    else
+      putf(c->y++, vx + 21, c->w - 35, C_TEXT, "%d%%  %+.1f dB", pct, db);
+  }
+  kv(c, "Mute", e->mute ? C_RED : C_DIM, e->mute ? "✖ muted" : "– no");
+  balance_row(c, e);
+  if (e->vol.channels > 1) {
+    GString *s = g_string_new(NULL);
+    for (int i = 0; i < e->vol.channels; i++)
+      g_string_append_printf(s, "%s%s %u%%", i ? " · " : "", pa_channel_position_to_pretty_string(e->map.map[i]),
+                             (unsigned)(((guint64)e->vol.values[i] * 100 + PA_VOLUME_NORM / 2) / PA_VOLUME_NORM));
+    g_autofree char *ch = g_string_free(s, FALSE);
+    kv(c, "Channels", C_TEXT, ch);
+  }
+}
+
+static void options_rows(Cursor *c, AuEntry *e, const char *title) {
+  if (!e->options->len)
+    return;
+  section(c, title);
+  for (guint i = 0; i < e->options->len && row_ok(c); i++) {
+    AuOption *o = e->options->pdata[i];
+    gboolean act = e->active && g_str_equal(o->name, e->active);
+    g_autofree char *s = g_strdup_printf("%s %s%s", act ? "●" : "○", o->desc, o->available ? "" : "  (unavailable)");
+    put(c->y++, c->x + 1, c->w - 1, act ? C_GREEN : o->available ? C_TEXT : C_DIM, s);
+  }
+}
+
+static void draw_details(int y, int x, int h, int w) {
+  bg(C_BG);
+  box(y, x, h, w, C_BORDER, C_BG, " Details ", C_BLUE);
+  AuEntry *e = ui_selected();
+  if (!e) {
+    put(y + 2, x + 3, w - 6, C_DIM, "Select an entry");
+    return;
+  }
+  Cursor c = {.y = y + 1, .x = x + 2, .w = w - 4, .bottom = y + h - 1};
+  bg(C_BG);
+  bold(TRUE);
+  put(c.y++, c.x, c.w, C_TEXT, e->label);
+  bold(FALSE);
+
+  if (e->kind <= AU_RECORDING) {
+    kv(&c, "Media", C_TEXT, e->name);
+    const char *dev = au_device_label(e);
+    kv(&c, e->kind == AU_PLAYBACK ? "Output" : "Input", C_TEXT, dev ? dev : "?");
+    kv(&c, "State", e->corked ? C_DIM : C_GREEN, e->corked ? "‖ paused" : "▶ running");
+    section(&c, "Volume");
+    volume_rows(&c, e);
+    section(&c, "Process");
+    if (e->binary) {
+      g_autofree char *p = e->pid ? g_strdup_printf("%s  (pid %s)", e->binary, e->pid) : g_strdup(e->binary);
+      kv(&c, "Binary", C_TEXT, p);
+    }
+  } else if (e->kind != AU_CARD) {
+    kv(&c, "Name", C_SUB, e->name);
+    kv(&c, "Default", au_is_default(e) ? C_GREEN : C_DIM, au_is_default(e) ? "● default" : "○ no");
+    AuEntry *card = au_find(AU_CARD, e->device);
+    if (card)
+      kv(&c, "Card", C_TEXT, card->label);
+    section(&c, "Volume");
+    volume_rows(&c, e);
+    options_rows(&c, e, "Ports");
+  } else {
+    kv(&c, "Name", C_SUB, e->name);
+    kv(&c, "Profile", C_TEXT, au_option_desc(e, e->active));
+    options_rows(&c, e, "Profiles");
+  }
+  section(&c, "Technical");
+  g_autofree char *idx = g_strdup_printf("#%u", e->index);
+  kv(&c, "Index", C_SUB, idx);
+  kv(&c, "Driver", C_SUB, e->driver);
+}
+
+/* ---------- header, log, footer ---------- */
+
+static void draw_header(int cols) {
+  fill(0, 0, 1, cols, C_SURF);
+  bg(C_SURF);
+  bold(TRUE);
+  int x = put(0, 1, cols, C_BLUE, " ♪ Audio Manager ") + 1;
+  bold(FALSE);
+  for (guint i = 0; i < G_N_ELEMENTS(view_names); i++) {
+    g_autofree char *v = g_strdup_printf(" %s ", view_names[i]);
+    if ((int)i == view) {
+      bold(TRUE);
+      x += put(0, x, cols - x, C_MAUVE, v);
+      bold(FALSE);
+    } else {
+      x += put_link(0, x, cols - x, C_SUB, C_SURF, v, NCKEY_TAB);
+    }
+  }
+  g_autoptr(GDateTime) now = g_date_time_new_now_local();
+  g_autofree char *clock = g_date_time_format(now, "%H:%M:%S ");
+  const char *srv = au_server();
+  g_autofree char *status = srv ? g_strdup_printf("● %s   ", srv) : g_strdup("○ not connected   ");
+  int sw = text_w(status), rw = text_w(clock);
+  if (x + sw + rw < cols)
+    put(0, cols - rw - sw, sw, srv ? C_GREEN : C_RED, status);
+  if (x + rw < cols)
+    put(0, cols - rw, rw, C_SUB, clock);
+}
+
+static void draw_log(int y, int x, int h, int w) {
+  bg(C_BG);
+  box(y, x, h, w, C_BORDER, C_BG, " Events ", C_BLUE);
+  GQueue *q = app_logs();
+  int lines = h - 2;
+  GList *l = q->tail;
+  for (int i = 1; i < lines && l && l->prev; i++)
+    l = l->prev;
+  static const char *glyph[] = {"·", "✔", "⚠", "✖"};
+  static const uint32_t col[] = {C_SUB, C_GREEN, C_YELLOW, C_RED};
+  for (int row = 0; l && row < lines; l = l->next, row++) {
+    LogEntry *e = l->data;
+    g_autoptr(GDateTime) t = g_date_time_new_from_unix_local(e->time / G_USEC_PER_SEC);
+    g_autofree char *ts = g_date_time_format(t, "%H:%M:%S");
+    int yy = y + 1 + row;
+    put(yy, x + 2, 8, C_DIM, ts);
+    put(yy, x + 11, 1, col[e->level], glyph[e->level]);
+    put(yy, x + 13, w - 15, e->level == LOG_INFO ? C_TEXT : col[e->level], e->msg);
+  }
+}
+
+#define FOOTER_ROWS 2
+
+/* all shortcuts as a table: each column holds two related keys */
+static void draw_footer(int y, int cols) {
+  static const struct { const char *key, *label; uint32_t code; } keys[][FOOTER_ROWS] = {
+    {{"⏎", "menu", NCKEY_ENTER},     {"m", "mute", 'm'}},
+    {{"+", "louder", '+'},           {"-", "quieter", '-'}},
+    {{"<", "left", '<'},             {">", "right", '>'}},
+    {{"d", "default/move", 'd'},     {"p", "port/profile", 'p'}},
+    {{"↑↓", "select", 0},            {"⇥", "view", NCKEY_TAB}},
+    {{"v", "virtual", 'v'},          {"/", "search", '/'}},
+    {{"o", "settings", 'o'},         {NULL, NULL, 0}},
+    {{"?", "help", '?'},             {"q", "quit", 'q'}},
+  };
+  enum { NCOLS = G_N_ELEMENTS(keys) };
+  int width[NCOLS], total = 0, shown = 0;
+  for (int c = 0; c < NCOLS; c++) {
+    width[c] = 0;
+    for (int r = 0; r < FOOTER_ROWS; r++)
+      if (keys[c][r].key)
+        width[c] = MAX(width[c], text_w(keys[c][r].key) + 1 + text_w(keys[c][r].label));
+    if (1 + total + width[c] + 2 * shown > cols - 1)
+      break; /* narrow terminal: drop trailing columns */
+    total += width[c];
+    shown++;
+  }
+  /* spread the spare room evenly between the columns */
+  int gap = shown > 1 ? MAX(2, (cols - 2 - total) / (shown - 1)) : 2;
+
+  fill(y, 0, FOOTER_ROWS, cols, C_SURF);
+  bg(C_SURF);
+  for (int c = 0, x = 1; c < shown; x += width[c] + gap, c++)
+    for (int r = 0; r < FOOTER_ROWS; r++) {
+      if (!keys[c][r].key)
+        continue;
+      int ew = text_w(keys[c][r].key) + 1 + text_w(keys[c][r].label);
+      gboolean hov = keys[c][r].code && hovered(y + r, x - 1, 1, ew + 2);
+      if (keys[c][r].code)
+        hit_add(y + r, x - 1, 1, ew + 2, HIT_KEY, keys[c][r].code);
+      if (hov)
+        fill(y + r, x - 1, 1, ew + 2, C_SEL);
+      bg(hov ? C_SEL : C_SURF);
+      bold(TRUE);
+      int kw = put(y + r, x, cols - x, C_BLUE, keys[c][r].key);
+      bold(FALSE);
+      put(y + r, x + kw + 1, cols - x - kw - 1, hov ? C_TEXT : C_SUB, keys[c][r].label);
+      bg(C_SURF);
+    }
+}
+
+/* ---------- modals ---------- */
+
+static GPtrArray *wrap(const char *text, int width) {
+  GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+  g_auto(GStrv) paras = g_strsplit(text ? text : "", "\n", -1);
+  for (char **p = paras; text && *p; p++) {
+    g_auto(GStrv) words = g_strsplit(*p, " ", -1);
+    GString *line = g_string_new(NULL);
+    for (char **w = words; *w; w++) {
+      if (line->len && text_w(line->str) + 1 + text_w(*w) > width) {
+        g_ptr_array_add(out, g_string_free(line, FALSE));
+        line = g_string_new(NULL);
+      }
+      if (line->len)
+        g_string_append_c(line, ' ');
+      g_string_append(line, *w);
+    }
+    g_ptr_array_add(out, g_string_free(line, FALSE));
+  }
+  return out;
+}
+
+static void draw_modal(Modal *m, int rows, int cols) {
+  int w = MAX(40, text_w(m->title) + 6);
+  for (guint i = 0; m->items && i < m->items->len; i++)
+    w = MAX(w, text_w(m->items->pdata[i]) + 8);
+  g_auto(GStrv) paras = g_strsplit(m->text ? m->text : "", "\n", -1);
+  for (char **p = paras; *p; p++)
+    w = MAX(w, MIN(72, text_w(*p) + 6));
+  w = MIN(w, cols - 4);
+  g_autoptr(GPtrArray) lines = wrap(m->text, w - 6);
+  int items = m->items ? (int)m->items->len : 0;
+  int h = 2 + 1 + lines->len + (lines->len && (items || m->kind == M_PROMPT) ? 1 : 0) + items +
+          (m->kind == M_PROMPT ? 2 : 0) + 2;
+  h = MIN(h, rows - 2);
+  int y = (rows - h) / 2, x = (cols - w) / 2;
+
+  fill(y, x, h, w, C_SURF);
+  hit_add(y, x, h, w, HIT_MODAL, 0);
+  g_autofree char *title = g_strdup_printf(" %s ", m->title);
+  box(y, x, h, w, C_BLUE, C_SURF, title, C_BLUE);
+  bg(C_SURF);
+  int yy = y + 2;
+  for (guint i = 0; i < lines->len && yy < y + h - 2; i++)
+    put(yy++, x + 3, w - 6, C_TEXT, lines->pdata[i]);
+  if (lines->len && (items || m->kind == M_PROMPT))
+    yy++;
+
+  int first = 0, room = y + h - 2 - yy;
+  if (items > room)
+    first = CLAMP(m->sel - room + 1, 0, items - room);
+  for (int i = first; i < items && yy < y + h - 2; i++, yy++) {
+    gboolean s = i == m->sel;
+    hit_add(yy, x + 2, 1, w - 4, HIT_ITEM, i);
+    if (s) {
+      fill(yy, x + 2, 1, w - 4, C_SEL);
+      bold(TRUE);
+    }
+    bg(s ? C_SEL : C_SURF);
+    put(yy, x + 3, 2, C_BLUE, s ? "›" : " ");
+    put(yy, x + 5, w - 8, s ? C_TEXT : C_SUB, m->items->pdata[i]);
+    bold(FALSE);
+  }
+  if (m->kind == M_PROMPT) {
+    fill(yy, x + 3, 1, w - 6, C_BG);
+    bg(C_BG);
+    const char *in = m->input->str;
+    int iw = text_w(in), avail = w - 8;
+    const char *shown = in;
+    while (iw > avail) { /* keep the tail visible */
+      iw -= char_w(g_utf8_get_char(shown));
+      shown = g_utf8_next_char(shown);
+    }
+    int n = put(yy, x + 4, avail, C_TEXT, shown);
+    put(yy, x + 4 + n, 1, C_BLUE, "▏");
+  }
+  bg(C_SURF);
+  const char *hint = m->kind == M_MENU ? "↑↓/click select  ⏎ ok  q cancel"
+                   : m->kind == M_PROMPT ? "⏎ ok  esc cancel" : "any key closes";
+  put(y + h - 2, x + w - text_w(hint) - 3, w - 4, C_DIM, hint);
+}
+
+static Modal *modal_new(ModalKind kind, const char *title, const char *text, const char *tag) {
+  if (!modals)
+    modals = g_ptr_array_new();
+  Modal *m = g_new0(Modal, 1);
+  m->kind = kind;
+  m->title = g_strdup(title);
+  m->text = g_strdup(text);
+  m->tag = g_strdup(tag);
+  g_ptr_array_add(modals, m);
+  app_dirty();
+  return m;
+}
+
+static void modal_free(Modal *m) {
+  if (m->free_ud)
+    m->free_ud(m->ud);
+  g_free(m->title);
+  g_free(m->text);
+  g_free(m->tag);
+  if (m->items)
+    g_ptr_array_unref(m->items);
+  if (m->input)
+    g_string_free(m->input, TRUE);
+  g_free(m);
+}
+
+/* removes m from the stack, runs its callback, frees it */
+static void modal_close(Modal *m, int idx, const char *text) {
+  g_ptr_array_remove(modals, m);
+  if (m->kind == M_MENU && m->mcb)
+    m->mcb(idx, m->ud);
+  else if (m->kind == M_PROMPT && m->pcb)
+    m->pcb(text, m->ud);
+  modal_free(m);
+  app_dirty();
+}
+
+void ui_menu(const char *title, const char *text, char **items, int sel, const char *tag,
+             MenuCb cb, gpointer ud, GDestroyNotify free_ud) {
+  Modal *m = modal_new(M_MENU, title, text, tag);
+  m->items = g_ptr_array_new_with_free_func(g_free);
+  for (char **i = items; i && *i; i++)
+    g_ptr_array_add(m->items, g_strdup(*i));
+  m->sel = CLAMP(sel, 0, MAX(0, (int)m->items->len - 1));
+  m->mcb = cb;
+  m->ud = ud;
+  m->free_ud = free_ud;
+}
+
+void ui_prompt(const char *title, const char *text, const char *initial, gboolean numeric,
+               const char *tag, PromptCb cb, gpointer ud, GDestroyNotify free_ud) {
+  Modal *m = modal_new(M_PROMPT, title, text, tag);
+  m->input = g_string_new(initial);
+  m->numeric = numeric;
+  m->pcb = cb;
+  m->ud = ud;
+  m->free_ud = free_ud;
+}
+
+void ui_info(const char *title, const char *text, const char *tag) {
+  modal_new(M_INFO, title, text, tag);
+}
+
+gboolean ui_set_text(const char *tag, const char *text) {
+  for (guint i = 0; modals && i < modals->len; i++) {
+    Modal *m = modals->pdata[i];
+    if (m->tag && g_str_equal(m->tag, tag)) {
+      g_free(m->text);
+      m->text = g_strdup(text);
+      app_dirty();
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+void ui_close_tag(const char *tag) {
+  for (guint i = modals ? modals->len : 0; i > 0; i--) {
+    Modal *m = modals->pdata[i - 1];
+    if (m->tag && g_str_equal(m->tag, tag)) {
+      modal_close(m, -1, NULL);
+      i = modals->len + 1; /* stack may have changed in the callback */
+    }
+  }
+}
+
+gboolean ui_modal_active(void) {
+  return modals && modals->len > 0;
+}
+
+void ui_modal_input(const ncinput *ni) {
+  Modal *m = modals->pdata[modals->len - 1];
+  uint32_t k = ni->id;
+  gboolean enter = k == NCKEY_ENTER || k == '\n' || k == '\r';
+  gboolean esc = k == NCKEY_ESC;
+
+  switch (m->kind) {
+  case M_INFO:
+    modal_close(m, -1, NULL); /* any key */
+    break;
+  case M_MENU: {
+    int n = m->items->len;
+    if (k == NCKEY_UP || k == 'k')
+      m->sel = (m->sel + n - 1) % MAX(n, 1);
+    else if (k == NCKEY_DOWN || k == 'j' || k == NCKEY_TAB)
+      m->sel = (m->sel + 1) % MAX(n, 1);
+    else if (k == NCKEY_HOME)
+      m->sel = 0;
+    else if (k == NCKEY_END)
+      m->sel = MAX(0, n - 1);
+    else if (k >= '1' && k <= '9' && (int)(k - '1') < n)
+      modal_close(m, k - '1', NULL);
+    else if (enter && n)
+      modal_close(m, m->sel, NULL);
+    else if (esc || k == 'q' || k == NCKEY_LEFT || k == NCKEY_BACKSPACE || k == 0x7f)
+      modal_close(m, -1, NULL);
+    break;
+  }
+  case M_PROMPT:
+    if (enter) {
+      g_autofree char *t = g_strdup(m->input->str);
+      modal_close(m, 0, t);
+    } else if (esc || (ncinput_ctrl_p(ni) && (k == 'c' || k == 'C'))) {
+      modal_close(m, -1, NULL);
+    } else if (k == NCKEY_BACKSPACE || k == 0x7f || k == 0x08) {
+      if (m->input->len) {
+        const char *prev = g_utf8_find_prev_char(m->input->str, m->input->str + m->input->len);
+        g_string_truncate(m->input, prev ? (gsize)(prev - m->input->str) : 0);
+      }
+    } else if (!nckey_synthesized_p(k) && k >= 0x20 && !ncinput_ctrl_p(ni)) {
+      if (!m->numeric || g_ascii_isdigit(k))
+        g_string_append_unichar(m->input, k);
+    }
+    break;
+  }
+  app_dirty();
+}
+
+/* ---------- mouse ---------- */
+
+static gboolean same_hit(const Hit *a, const Hit *b) {
+  return a->kind == b->kind && a->value == b->value && a->y == b->y && a->x == b->x;
+}
+
+uint32_t ui_mouse(const ncinput *ni) {
+  mouse_y = ni->y;
+  mouse_x = ni->x;
+  const Hit *h = hit_at(mouse_y, mouse_x);
+  Modal *m = ui_modal_active() ? modals->pdata[modals->len - 1] : NULL;
+
+  /* notcurses reports plain motion as NCKEY_MOTION/release, and motion with
+   * a held button as repeated button presses: treat those as motion too */
+  gboolean button = ni->id >= NCKEY_BUTTON1 && ni->id <= NCKEY_BUTTON3;
+  if (button && ni->evtype == NCTYPE_RELEASE) {
+    button_down = FALSE;
+    return 0;
+  }
+  gboolean drag = button && button_down;
+  if (button)
+    button_down = TRUE;
+
+  if (ni->id == NCKEY_MOTION || drag) {
+    if (m && m->kind == M_MENU && h && h->kind == HIT_ITEM && m->sel != h->value)
+      m->sel = h->value; /* hover selects menu items */
+    if (have_hover != (h != NULL) || (h && !same_hit(h, &last_hover)))
+      app_dirty();
+    have_hover = h != NULL;
+    if (h)
+      last_hover = *h;
+    return 0;
+  }
+
+  if (ni->id == NCKEY_SCROLL_UP || ni->id == NCKEY_SCROLL_DOWN) {
+    int delta = ni->id == NCKEY_SCROLL_UP ? -1 : 1;
+    if (!m && h && h->kind == HIT_VOL) {
+      g_autoptr(GPtrArray) list = visible();
+      select_idx(list, h->value);
+      return delta < 0 ? '+' : '-';
+    }
+    if (!m)
+      return delta < 0 ? NCKEY_UP : NCKEY_DOWN;
+    if (m->kind == M_MENU && m->items->len) {
+      m->sel = (m->sel + delta + (int)m->items->len) % (int)m->items->len;
+      app_dirty();
+    }
+    return 0;
+  }
+
+  gboolean left = ni->id == NCKEY_BUTTON1, right = ni->id == NCKEY_BUTTON3;
+  if (m) {
+    if (!left)
+      return 0;
+    if (h && h->kind == HIT_ITEM)
+      modal_close(m, h->value, NULL);
+    else if (!h || m->kind == M_INFO)
+      modal_close(m, -1, NULL); /* click outside cancels */
+    return 0;
+  }
+  if (!h || !(left || right))
+    return 0;
+
+  if (h->kind == HIT_KEY)
+    return left ? (uint32_t)h->value : 0;
+  if (h->kind == HIT_ROW || h->kind == HIT_VOL) {
+    g_autoptr(GPtrArray) list = visible();
+    select_idx(list, h->value);
+    app_dirty();
+    if (right)
+      return ' '; /* entry menu */
+  }
+  return 0;
+}
+
+/* ---------- lifecycle & render ---------- */
+
+gboolean ui_init(void) {
+  struct notcurses_options o = {.flags = NCOPTION_SUPPRESS_BANNERS};
+  nc = notcurses_core_init(&o, NULL);
+  if (!nc)
+    return FALSE;
+  P = notcurses_stdplane(nc);
+  uint64_t ch = 0;
+  ncchannels_set_fg_rgb(&ch, C_TEXT);
+  ncchannels_set_bg_rgb(&ch, C_BG);
+  ncplane_set_base(P, " ", 0, ch);
+  notcurses_mice_enable(nc, NCMICE_MOVE_EVENT | NCMICE_BUTTON_EVENT);
+  hits = g_array_new(FALSE, FALSE, sizeof(Hit));
+  return TRUE;
+}
+
+void ui_stop(void) {
+  if (nc)
+    notcurses_stop(nc);
+  nc = NULL;
+}
+
+int ui_input_fd(void) { return notcurses_inputready_fd(nc); }
+
+gboolean ui_next_input(ncinput *ni) {
+  uint32_t id = notcurses_get_nblock(nc, ni);
+  return id != 0 && id != (uint32_t)-1;
+}
+
+gboolean ui_animating(void) { return au_metering(); }
+
+void ui_render(void) {
+  unsigned rows, cols;
+  ncplane_dim_yx(P, &rows, &cols);
+  ncplane_set_styles(P, NCSTYLE_NONE);
+  bg(C_BG);
+  ncplane_erase(P);
+  g_array_set_size(hits, 0);
+  mouse_inert = ui_modal_active();
+
+  if (rows < 20 || cols < 72) {
+    put(rows / 2, 2, cols - 4, C_YELLOW, "Terminal too small (need 72×20)");
+    notcurses_render(nc);
+    return;
+  }
+  int log_h = MAX(6, (int)rows / 4);
+  int main_h = rows - 1 - FOOTER_ROWS - log_h;
+  int left_w = CLAMP((int)cols * 11 / 20, 44, (int)cols - 38);
+
+  draw_header(cols);
+  draw_list(1, 0, main_h, left_w);
+  draw_details(1, left_w, main_h, cols - left_w);
+  draw_log(1 + main_h, 0, log_h, cols);
+  draw_footer(rows - FOOTER_ROWS, cols);
+  if (ui_modal_active()) {
+    g_array_set_size(hits, 0); /* only the modal is clickable */
+    mouse_inert = FALSE;
+  }
+  for (guint i = 0; modals && i < modals->len; i++)
+    draw_modal(modals->pdata[i], rows, cols);
+  notcurses_render(nc);
+}

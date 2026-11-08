@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Audio Manager
+Comment=Mix system and app volumes, switch devices and profiles from the top bar
+Exec=@BINDIR@/audio-manager --tray
+Icon=audio-manager
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;Settings;HardwareSettings;
+Keywords=sound;volume;mixer;speaker;microphone;pipewire;
+StartupNotify=false

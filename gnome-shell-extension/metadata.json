@@ -1,0 +1,6 @@
+{
+  "uuid": "audio-manager@wayneos-labs.github.io",
+  "name": "Audio Manager",
+  "description": "Top-bar icon for audio-manager: left-click opens, raises or closes the terminal UI, right-click shows the menu, scroll changes the volume, middle-click mutes.",
+  "shell-version": ["45", "46", "47"]
+}

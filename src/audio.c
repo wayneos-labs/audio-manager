@@ -1,0 +1,757 @@
+#include "audio.h"
+#include "app.h"
+#include <pulse/glib-mainloop.h>
+
+static pa_glib_mainloop *ml;
+static pa_context *ctx;
+static GPtrArray *lists[AU_NKINDS];
+static char *def_sink, *def_source, *server;
+static gboolean ready, retry_logged;
+static guint retry_id;
+static AuNewFn new_fn;
+
+/* Peak meters: one PEAK_DETECT record stream per output, input and playback
+ * stream (pavucontrol's technique), keyed by entry index per kind. */
+typedef struct {
+  pa_stream *s;
+  guint32 src;     /* source recorded from */
+  float level;     /* 0..1 linear peak, decaying */
+  gint64 time;     /* last data, monotonic µs */
+} Meter;
+
+static GHashTable *meters[AU_NKINDS];
+static guint sync_id;
+static gboolean metering = TRUE;
+
+static const char *kind_names[] = {"Playback", "Recording", "Output", "Input", "Card"};
+
+static void connect_server(void);
+static void meters_schedule(void);
+
+/* ---------- model ---------- */
+
+static void opt_free(AuOption *o) {
+  g_free(o->name);
+  g_free(o->desc);
+  g_free(o);
+}
+
+static void entry_free(AuEntry *e) {
+  g_free(e->name);
+  g_free(e->label);
+  g_free(e->binary);
+  g_free(e->pid);
+  g_free(e->driver);
+  g_free(e->app_id);
+  g_free(e->active);
+  g_ptr_array_unref(e->options);
+  g_free(e);
+}
+
+static AuEntry *entry_new(AuKind k, guint32 index) {
+  AuEntry *e = g_new0(AuEntry, 1);
+  e->kind = k;
+  e->index = index;
+  e->device = PA_INVALID_INDEX;
+  e->monitor_src = PA_INVALID_INDEX;
+  e->options = g_ptr_array_new_with_free_func((GDestroyNotify)opt_free);
+  return e;
+}
+
+static void opt_add(AuEntry *e, const char *name, const char *desc, gboolean available) {
+  AuOption *o = g_new0(AuOption, 1);
+  o->name = g_strdup(name);
+  o->desc = g_strdup(desc ? desc : name);
+  o->available = available;
+  g_ptr_array_add(e->options, o);
+}
+
+static int find_pos(AuKind k, guint32 index) {
+  for (guint i = 0; i < lists[k]->len; i++)
+    if (((AuEntry *)lists[k]->pdata[i])->index == index)
+      return i;
+  return -1;
+}
+
+static gboolean logged(const AuEntry *e) {
+  return e->kind >= AU_OUTPUT && !e->monitor; /* hotplug is worth an event line, streams are not */
+}
+
+/* replaces the entry with the same index, or appends it */
+static void entry_put(AuEntry *e, gboolean announce) {
+  int pos = find_pos(e->kind, e->index);
+  if (pos >= 0) {
+    entry_free(lists[e->kind]->pdata[pos]);
+    lists[e->kind]->pdata[pos] = e;
+  } else {
+    g_ptr_array_add(lists[e->kind], e);
+    if (announce && logged(e))
+      app_log(LOG_INFO, "%s added: %s", kind_names[e->kind], e->label);
+    if (announce && !e->monitor && new_fn)
+      new_fn(e);
+  }
+  meters_schedule();
+  app_dirty();
+}
+
+static void entry_remove(AuKind k, guint32 index) {
+  int pos = find_pos(k, index);
+  if (pos < 0)
+    return;
+  AuEntry *e = lists[k]->pdata[pos];
+  if (logged(e))
+    app_log(LOG_INFO, "%s removed: %s", kind_names[k], e->label);
+  g_ptr_array_remove_index(lists[k], pos);
+  meters_schedule();
+  app_dirty();
+}
+
+static const char *prop(pa_proplist *p, const char *key) {
+  return p ? pa_proplist_gets(p, key) : NULL;
+}
+
+/* ---------- info callbacks ---------- */
+
+#define ADD_PORTS(e, i)                                                                     \
+  do {                                                                                      \
+    for (uint32_t n = 0; n < (i)->n_ports; n++)                                             \
+      opt_add(e, (i)->ports[n]->name, (i)->ports[n]->description,                           \
+              (i)->ports[n]->available != PA_PORT_AVAILABLE_NO);                            \
+    if ((i)->active_port)                                                                   \
+      (e)->active = g_strdup((i)->active_port->name);                                       \
+  } while (0)
+
+static void sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *ud) {
+  (void)c;
+  if (eol || !i)
+    return;
+  AuEntry *e = entry_new(AU_OUTPUT, i->index);
+  e->name = g_strdup(i->name);
+  e->label = g_strdup(i->description ? i->description : i->name);
+  e->driver = g_strdup(i->driver);
+  e->vol = i->volume;
+  e->map = i->channel_map;
+  e->has_vol = TRUE;
+  e->mute = i->mute;
+  e->device = i->card;
+  e->monitor_src = i->monitor_source;
+  ADD_PORTS(e, i);
+  entry_put(e, GPOINTER_TO_INT(ud));
+}
+
+static void source_cb(pa_context *c, const pa_source_info *i, int eol, void *ud) {
+  (void)c;
+  if (eol || !i)
+    return;
+  AuEntry *e = entry_new(AU_INPUT, i->index);
+  e->name = g_strdup(i->name);
+  e->label = g_strdup(i->description ? i->description : i->name);
+  e->driver = g_strdup(i->driver);
+  e->vol = i->volume;
+  e->map = i->channel_map;
+  e->has_vol = TRUE;
+  e->mute = i->mute;
+  e->device = i->card;
+  e->monitor = i->monitor_of_sink != PA_INVALID_INDEX;
+  ADD_PORTS(e, i);
+  entry_put(e, GPOINTER_TO_INT(ud));
+}
+
+static AuEntry *stream_new(AuKind k, guint32 index, const char *name, pa_proplist *p, const char *driver) {
+  AuEntry *e = entry_new(k, index);
+  const char *app = prop(p, PA_PROP_APPLICATION_NAME);
+  const char *media = prop(p, PA_PROP_MEDIA_NAME);
+  e->label = g_strdup(app ? app : name);
+  e->name = g_strdup(media ? media : name);
+  e->binary = g_strdup(prop(p, PA_PROP_APPLICATION_PROCESS_BINARY));
+  e->pid = g_strdup(prop(p, PA_PROP_APPLICATION_PROCESS_ID));
+  const char *id = prop(p, PA_PROP_APPLICATION_ID);
+  e->app_id = g_strdup(id ? id : e->binary ? e->binary : e->label);
+  e->driver = g_strdup(driver);
+  return e;
+}
+
+static void sink_input_cb(pa_context *c, const pa_sink_input_info *i, int eol, void *ud) {
+  (void)c;
+  if (eol || !i)
+    return;
+  if (i->owner_module != PA_INVALID_INDEX)
+    return; /* internal stream of a virtual device (combine, loopback, echo-cancel) */
+  AuEntry *e = stream_new(AU_PLAYBACK, i->index, i->name, i->proplist, i->driver);
+  e->vol = i->volume;
+  e->map = i->channel_map;
+  e->has_vol = i->has_volume;
+  e->mute = i->mute;
+  e->corked = i->corked;
+  e->device = i->sink;
+  entry_put(e, GPOINTER_TO_INT(ud));
+}
+
+static void source_output_cb(pa_context *c, const pa_source_output_info *i, int eol, void *ud) {
+  (void)c;
+  if (eol || !i || i->owner_module != PA_INVALID_INDEX) /* internal streams of virtual devices */
+    return;
+  /* level meters of any Audio Manager instance or pavucontrol are not apps */
+  const char *id = prop(i->proplist, PA_PROP_APPLICATION_ID);
+  if (g_strcmp0(id, APP_ID) == 0 || g_strcmp0(id, "org.PulseAudio.pavucontrol") == 0)
+    return;
+  AuEntry *e = stream_new(AU_RECORDING, i->index, i->name, i->proplist, i->driver);
+  e->vol = i->volume;
+  e->map = i->channel_map;
+  e->has_vol = i->has_volume;
+  e->mute = i->mute;
+  e->corked = i->corked;
+  e->device = i->source;
+  entry_put(e, GPOINTER_TO_INT(ud));
+}
+
+static void card_cb(pa_context *c, const pa_card_info *i, int eol, void *ud) {
+  (void)c;
+  if (eol || !i)
+    return;
+  AuEntry *e = entry_new(AU_CARD, i->index);
+  const char *desc = prop(i->proplist, PA_PROP_DEVICE_DESCRIPTION);
+  e->name = g_strdup(i->name);
+  e->label = g_strdup(desc ? desc : i->name);
+  e->driver = g_strdup(i->driver);
+  for (uint32_t n = 0; n < i->n_profiles; n++)
+    opt_add(e, i->profiles2[n]->name, i->profiles2[n]->description, i->profiles2[n]->available);
+  if (i->active_profile2)
+    e->active = g_strdup(i->active_profile2->name);
+  entry_put(e, GPOINTER_TO_INT(ud));
+}
+
+static void server_cb(pa_context *c, const pa_server_info *i, void *ud) {
+  (void)c; (void)ud;
+  if (!i)
+    return;
+  gboolean first = !server;
+  g_free(def_sink);
+  g_free(def_source);
+  g_free(server);
+  def_sink = g_strdup(i->default_sink_name);
+  def_source = g_strdup(i->default_source_name);
+  server = g_strdup(i->server_name); /* "PulseAudio (on PipeWire x.y.z)" */
+  if (first)
+    app_log(LOG_OK, "Connected to %s", server);
+  app_dirty();
+}
+
+/* ---------- queries & events ---------- */
+
+static void query(AuKind k, guint32 index, gboolean announce) {
+  void *ud = GINT_TO_POINTER(announce);
+  pa_operation *o = NULL;
+  switch (k) {
+  case AU_OUTPUT: o = pa_context_get_sink_info_by_index(ctx, index, sink_cb, ud); break;
+  case AU_INPUT: o = pa_context_get_source_info_by_index(ctx, index, source_cb, ud); break;
+  case AU_PLAYBACK: o = pa_context_get_sink_input_info(ctx, index, sink_input_cb, ud); break;
+  case AU_RECORDING: o = pa_context_get_source_output_info(ctx, index, source_output_cb, ud); break;
+  case AU_CARD: o = pa_context_get_card_info_by_index(ctx, index, card_cb, ud); break;
+  case AU_NKINDS: break;
+  }
+  if (o)
+    pa_operation_unref(o);
+}
+
+static void subscribe_cb(pa_context *c, pa_subscription_event_type_t t, uint32_t index, void *ud) {
+  (void)ud;
+  int fac = t & PA_SUBSCRIPTION_EVENT_FACILITY_MASK;
+  int type = t & PA_SUBSCRIPTION_EVENT_TYPE_MASK;
+  AuKind k;
+  switch (fac) {
+  case PA_SUBSCRIPTION_EVENT_SERVER:
+    pa_operation_unref(pa_context_get_server_info(c, server_cb, NULL));
+    return;
+  case PA_SUBSCRIPTION_EVENT_SINK: k = AU_OUTPUT; break;
+  case PA_SUBSCRIPTION_EVENT_SOURCE: k = AU_INPUT; break;
+  case PA_SUBSCRIPTION_EVENT_SINK_INPUT: k = AU_PLAYBACK; break;
+  case PA_SUBSCRIPTION_EVENT_SOURCE_OUTPUT: k = AU_RECORDING; break;
+  case PA_SUBSCRIPTION_EVENT_CARD: k = AU_CARD; break;
+  default: return;
+  }
+  if (type == PA_SUBSCRIPTION_EVENT_REMOVE)
+    entry_remove(k, index);
+  else
+    query(k, index, type == PA_SUBSCRIPTION_EVENT_NEW);
+}
+
+static void load_all(void) {
+  pa_operation_unref(pa_context_get_server_info(ctx, server_cb, NULL));
+  pa_operation_unref(pa_context_get_sink_info_list(ctx, sink_cb, NULL));
+  pa_operation_unref(pa_context_get_source_info_list(ctx, source_cb, NULL));
+  pa_operation_unref(pa_context_get_sink_input_info_list(ctx, sink_input_cb, NULL));
+  pa_operation_unref(pa_context_get_source_output_info_list(ctx, source_output_cb, NULL));
+  pa_operation_unref(pa_context_get_card_info_list(ctx, card_cb, NULL));
+  pa_operation_unref(pa_context_subscribe(ctx, PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE |
+                                              PA_SUBSCRIPTION_MASK_SINK_INPUT |
+                                              PA_SUBSCRIPTION_MASK_SOURCE_OUTPUT |
+                                              PA_SUBSCRIPTION_MASK_CARD | PA_SUBSCRIPTION_MASK_SERVER,
+                                          NULL, NULL));
+}
+
+/* ---------- peak meters ---------- */
+
+static void meter_read(pa_stream *s, size_t n, void *ud) {
+  Meter *m = ud;
+  const void *data;
+  if (pa_stream_peek(s, &data, &n) < 0)
+    return;
+  if (!data) {
+    if (n)
+      pa_stream_drop(s); /* hole */
+    return;
+  }
+  if (n >= sizeof(float)) {
+    float v = CLAMP(((const float *)data)[n / sizeof(float) - 1], 0.0f, 1.0f);
+    m->level = MAX(v, m->level * 0.8f); /* fast attack, smooth fall */
+    m->time = g_get_monotonic_time();
+  }
+  pa_stream_drop(s);
+}
+
+static void meter_free(Meter *m) {
+  if (m->s) {
+    pa_stream_set_read_callback(m->s, NULL, NULL);
+    pa_stream_disconnect(m->s);
+    pa_stream_unref(m->s);
+  }
+  g_free(m);
+}
+
+/* stream = PA_INVALID_INDEX: the whole source; else that playback stream only */
+static Meter *meter_new(guint32 src, guint32 stream) {
+  Meter *m = g_new0(Meter, 1);
+  m->src = src;
+  pa_sample_spec ss = {.format = PA_SAMPLE_FLOAT32NE, .rate = 25, .channels = 1};
+  m->s = pa_stream_new(ctx, "Peak detect", &ss, NULL);
+  if (!m->s)
+    return m;
+  if (stream != PA_INVALID_INDEX)
+    pa_stream_set_monitor_stream(m->s, stream);
+  pa_stream_set_read_callback(m->s, meter_read, m);
+  pa_buffer_attr attr = {.maxlength = (uint32_t)-1, .fragsize = sizeof(float)};
+  char dev[16];
+  g_snprintf(dev, sizeof dev, "%u", src);
+  if (pa_stream_connect_record(m->s, dev, &attr,
+                               PA_STREAM_DONT_MOVE | PA_STREAM_PEAK_DETECT | PA_STREAM_ADJUST_LATENCY |
+                               PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND) < 0)
+    app_log(LOG_WARN, "Level meter unavailable: %s", pa_strerror(pa_context_errno(ctx)));
+  return m;
+}
+
+/* source an entry's meter records from, PA_INVALID_INDEX for none */
+static guint32 meter_src(const AuEntry *e) {
+  if (e->kind == AU_OUTPUT)
+    return e->monitor_src;
+  if (e->kind == AU_INPUT)
+    return e->monitor ? PA_INVALID_INDEX : e->index;
+  if (e->kind == AU_PLAYBACK) {
+    AuEntry *sink = au_find(AU_OUTPUT, e->device);
+    return sink ? sink->monitor_src : PA_INVALID_INDEX;
+  }
+  return PA_INVALID_INDEX;
+}
+
+/* creates/moves/drops meters to match the entry lists */
+static gboolean meters_sync(gpointer ud) {
+  (void)ud;
+  sync_id = 0;
+  if (!metering) {
+    for (int k = 0; k < AU_NKINDS; k++)
+      g_hash_table_remove_all(meters[k]);
+    return G_SOURCE_REMOVE;
+  }
+  if (!ready)
+    return G_SOURCE_REMOVE;
+  for (int k = AU_PLAYBACK; k <= AU_INPUT; k++) {
+    if (k == AU_RECORDING)
+      continue; /* shown with their source's level */
+    GHashTableIter it;
+    gpointer key, val;
+    g_hash_table_iter_init(&it, meters[k]);
+    while (g_hash_table_iter_next(&it, &key, &val)) {
+      AuEntry *e = au_find(k, GPOINTER_TO_UINT(key));
+      if (!e || meter_src(e) != ((Meter *)val)->src) /* gone, or stream moved */
+        g_hash_table_iter_remove(&it);
+    }
+    for (guint i = 0; i < lists[k]->len; i++) {
+      AuEntry *e = lists[k]->pdata[i];
+      guint32 src = meter_src(e);
+      if (src != PA_INVALID_INDEX && !g_hash_table_contains(meters[k], GUINT_TO_POINTER(e->index)))
+        g_hash_table_insert(meters[k], GUINT_TO_POINTER(e->index),
+                            meter_new(src, k == AU_PLAYBACK ? e->index : PA_INVALID_INDEX));
+    }
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static void meters_schedule(void) {
+  if (!sync_id)
+    sync_id = g_idle_add(meters_sync, NULL);
+}
+
+static void clear_model(void) {
+  for (int k = 0; k < AU_NKINDS; k++)
+    g_hash_table_remove_all(meters[k]);
+  for (int k = 0; k < AU_NKINDS; k++)
+    g_ptr_array_set_size(lists[k], 0);
+  g_clear_pointer(&def_sink, g_free);
+  g_clear_pointer(&def_source, g_free);
+  g_clear_pointer(&server, g_free);
+  app_dirty();
+}
+
+static gboolean reconnect(gpointer ud) {
+  (void)ud;
+  retry_id = 0;
+  connect_server();
+  return G_SOURCE_REMOVE;
+}
+
+static void lost(void) {
+  if (retry_id) /* a failed connect can report twice */
+    return;
+  if (ready)
+    app_log(LOG_ERR, "Lost connection to the sound server, retrying…");
+  else if (!retry_logged)
+    app_log(LOG_ERR, "Cannot connect to the sound server (%s), retrying…", pa_strerror(pa_context_errno(ctx)));
+  retry_logged = TRUE;
+  ready = FALSE;
+  clear_model();
+  retry_id = g_timeout_add_seconds(2, reconnect, NULL);
+}
+
+static void state_cb(pa_context *c, void *ud) {
+  (void)ud;
+  switch (pa_context_get_state(c)) {
+  case PA_CONTEXT_READY:
+    ready = TRUE;
+    retry_logged = FALSE;
+    load_all();
+    break;
+  case PA_CONTEXT_FAILED:
+  case PA_CONTEXT_TERMINATED:
+    lost();
+    break;
+  default:
+    break;
+  }
+}
+
+static void connect_server(void) {
+  if (ctx) {
+    pa_context_set_state_callback(ctx, NULL, NULL);
+    pa_context_disconnect(ctx);
+    pa_context_unref(ctx);
+  }
+  pa_proplist *p = pa_proplist_new();
+  pa_proplist_sets(p, PA_PROP_APPLICATION_NAME, APP_WINDOW_TITLE);
+  pa_proplist_sets(p, PA_PROP_APPLICATION_ID, APP_ID);
+  ctx = pa_context_new_with_proplist(pa_glib_mainloop_get_api(ml), APP_WINDOW_TITLE, p);
+  pa_proplist_free(p);
+  pa_context_set_state_callback(ctx, state_cb, NULL);
+  pa_context_set_subscribe_callback(ctx, subscribe_cb, NULL);
+  if (pa_context_connect(ctx, NULL, PA_CONTEXT_NOFLAGS, NULL) < 0)
+    lost();
+}
+
+/* ---------- public ---------- */
+
+void au_init(AuNewFn on_new) {
+  new_fn = on_new;
+  ml = pa_glib_mainloop_new(NULL);
+  for (int k = 0; k < AU_NKINDS; k++) {
+    lists[k] = g_ptr_array_new_with_free_func((GDestroyNotify)entry_free);
+    meters[k] = g_hash_table_new_full(NULL, NULL, NULL, (GDestroyNotify)meter_free);
+  }
+  connect_server();
+}
+
+void au_stop(void) {
+  if (!ml)
+    return; /* never started (second tray instance) */
+  for (int k = 0; k < AU_NKINDS; k++)
+    g_hash_table_remove_all(meters[k]);
+  if (ctx) {
+    pa_context_set_state_callback(ctx, NULL, NULL);
+    pa_context_disconnect(ctx);
+    pa_context_unref(ctx);
+    ctx = NULL;
+  }
+  if (ml)
+    pa_glib_mainloop_free(ml);
+  ml = NULL;
+}
+
+gboolean au_ready(void) { return ready; }
+
+gboolean au_metering(void) {
+  return ready && (g_hash_table_size(meters[AU_OUTPUT]) || g_hash_table_size(meters[AU_INPUT]));
+}
+
+float au_level(const AuEntry *e) {
+  AuKind k = e->kind == AU_RECORDING ? AU_INPUT : e->kind;
+  guint32 idx = e->kind == AU_RECORDING ? e->device : e->index;
+  Meter *m = k < AU_NKINDS ? g_hash_table_lookup(meters[k], GUINT_TO_POINTER(idx)) : NULL;
+  if (!m || g_get_monotonic_time() - m->time > 250 * 1000)
+    return 0; /* no data: silent or suspended */
+  return m->level;
+}
+
+gboolean au_can_balance(const AuEntry *e) {
+  return e->has_vol && pa_channel_map_can_balance(&e->map);
+}
+
+float au_balance(const AuEntry *e) {
+  return au_can_balance(e) ? pa_cvolume_get_balance(&e->vol, &e->map) : 0;
+}
+const char *au_server(void) { return server; }
+GPtrArray *au_list(AuKind k) { return lists[k]; }
+
+void au_set_metering(gboolean on) {
+  metering = on;
+  meters_schedule();
+}
+
+AuEntry *au_find_name(AuKind k, const char *name) {
+  for (guint i = 0; name && i < lists[k]->len; i++)
+    if (g_strcmp0(((AuEntry *)lists[k]->pdata[i])->name, name) == 0)
+      return lists[k]->pdata[i];
+  return NULL;
+}
+
+AuEntry *au_find(AuKind k, guint32 index) {
+  int pos = find_pos(k, index);
+  return pos >= 0 ? lists[k]->pdata[pos] : NULL;
+}
+
+gboolean au_is_default(const AuEntry *e) {
+  const char *def = e->kind == AU_OUTPUT ? def_sink : e->kind == AU_INPUT ? def_source : NULL;
+  return def && e->name && g_str_equal(def, e->name);
+}
+
+int au_percent(const AuEntry *e) {
+  return (int)(((guint64)pa_cvolume_max(&e->vol) * 100 + PA_VOLUME_NORM / 2) / PA_VOLUME_NORM);
+}
+
+const char *au_device_label(const AuEntry *e) {
+  AuKind k = e->kind == AU_PLAYBACK ? AU_OUTPUT : e->kind == AU_RECORDING ? AU_INPUT : AU_CARD;
+  AuEntry *d = au_find(k, e->device);
+  return d ? d->label : NULL;
+}
+
+const char *au_option_desc(const AuEntry *e, const char *name) {
+  for (guint i = 0; name && i < e->options->len; i++) {
+    AuOption *o = e->options->pdata[i];
+    if (g_str_equal(o->name, name))
+      return o->desc;
+  }
+  return name;
+}
+
+/* ---------- actions ---------- */
+
+static void op_cb(pa_context *c, int success, void *ud) {
+  if (!success)
+    app_log(LOG_ERR, "%s failed: %s", (char *)ud, pa_strerror(pa_context_errno(c)));
+  g_free(ud);
+}
+
+/* what: action name for the error message */
+static gboolean op(pa_operation *o, char *what) {
+  if (!o) {
+    app_log(LOG_ERR, "%s failed: %s", what, pa_strerror(pa_context_errno(ctx)));
+    g_free(what);
+    return FALSE;
+  }
+  pa_operation_unref(o);
+  return TRUE;
+}
+
+static gboolean apply_volume(AuEntry *e, pa_cvolume v) {
+  char *what = g_strdup("Volume change");
+  pa_operation *o = NULL;
+  switch (e->kind) {
+  case AU_OUTPUT: o = pa_context_set_sink_volume_by_index(ctx, e->index, &v, op_cb, what); break;
+  case AU_INPUT: o = pa_context_set_source_volume_by_index(ctx, e->index, &v, op_cb, what); break;
+  case AU_PLAYBACK: o = pa_context_set_sink_input_volume(ctx, e->index, &v, op_cb, what); break;
+  case AU_RECORDING: o = pa_context_set_source_output_volume(ctx, e->index, &v, op_cb, what); break;
+  default: g_free(what); return FALSE;
+  }
+  if (!op(o, what))
+    return FALSE;
+  e->vol = v; /* fast key repeat builds on this before the server echoes it */
+  app_dirty();
+  return TRUE;
+}
+
+gboolean au_set_volume(AuEntry *e, int pct) {
+  if (!ready || !e->has_vol)
+    return FALSE;
+  pa_cvolume v = e->vol;
+  pa_volume_t target = (pa_volume_t)((guint64)CLAMP(pct, 0, AU_MAX_PERCENT) * PA_VOLUME_NORM / 100);
+  if (pa_cvolume_max(&v) == PA_VOLUME_MUTED)
+    pa_cvolume_set(&v, v.channels, target);
+  else
+    pa_cvolume_scale(&v, target); /* keeps the balance */
+  return apply_volume(e, v);
+}
+
+gboolean au_set_balance(AuEntry *e, float balance) {
+  if (!ready || !au_can_balance(e))
+    return FALSE;
+  pa_cvolume v = e->vol;
+  if (!pa_cvolume_set_balance(&v, &e->map, CLAMP(balance, -1.0f, 1.0f)))
+    return FALSE;
+  return apply_volume(e, v);
+}
+
+gboolean au_set_mute(AuEntry *e, gboolean mute) {
+  if (!ready || !e->has_vol)
+    return FALSE;
+  char *what = g_strdup(mute ? "Mute" : "Unmute");
+  pa_operation *o = NULL;
+  switch (e->kind) {
+  case AU_OUTPUT: o = pa_context_set_sink_mute_by_index(ctx, e->index, mute, op_cb, what); break;
+  case AU_INPUT: o = pa_context_set_source_mute_by_index(ctx, e->index, mute, op_cb, what); break;
+  case AU_PLAYBACK: o = pa_context_set_sink_input_mute(ctx, e->index, mute, op_cb, what); break;
+  case AU_RECORDING: o = pa_context_set_source_output_mute(ctx, e->index, mute, op_cb, what); break;
+  default: g_free(what); return FALSE;
+  }
+  if (!op(o, what))
+    return FALSE;
+  e->mute = mute;
+  app_dirty();
+  return TRUE;
+}
+
+gboolean au_set_default(AuEntry *e) {
+  if (!ready || (e->kind != AU_OUTPUT && e->kind != AU_INPUT))
+    return FALSE;
+  char *what = g_strdup("Setting the default device");
+  return op(e->kind == AU_OUTPUT ? pa_context_set_default_sink(ctx, e->name, op_cb, what)
+                                 : pa_context_set_default_source(ctx, e->name, op_cb, what), what);
+}
+
+gboolean au_move(AuEntry *e, guint32 device) {
+  if (!ready || (e->kind != AU_PLAYBACK && e->kind != AU_RECORDING))
+    return FALSE;
+  char *what = g_strdup("Moving the stream");
+  return op(e->kind == AU_PLAYBACK ? pa_context_move_sink_input_by_index(ctx, e->index, device, op_cb, what)
+                                   : pa_context_move_source_output_by_index(ctx, e->index, device, op_cb, what),
+            what);
+}
+
+gboolean au_set_option(AuEntry *e, const char *name) {
+  if (!ready)
+    return FALSE;
+  char *what = g_strdup(e->kind == AU_CARD ? "Profile switch" : "Port switch");
+  pa_operation *o = NULL;
+  switch (e->kind) {
+  case AU_OUTPUT: o = pa_context_set_sink_port_by_index(ctx, e->index, name, op_cb, what); break;
+  case AU_INPUT: o = pa_context_set_source_port_by_index(ctx, e->index, name, op_cb, what); break;
+  case AU_CARD: o = pa_context_set_card_profile_by_index(ctx, e->index, name, op_cb, what); break;
+  default: g_free(what); return FALSE;
+  }
+  return op(o, what);
+}
+
+/* ---------- modules ---------- */
+
+typedef struct {
+  AuModulesCb cb;
+  gpointer ud;
+  GPtrArray *mods;
+} ModFetch;
+
+static void mod_free(AuModule *m) {
+  g_free(m->name);
+  g_free(m->args);
+  g_free(m);
+}
+
+static void module_cb(pa_context *c, const pa_module_info *i, int eol, void *ud) {
+  (void)c;
+  ModFetch *f = ud;
+  if (!eol && i) {
+    AuModule *m = g_new0(AuModule, 1);
+    m->index = i->index;
+    m->name = g_strdup(i->name);
+    m->args = g_strdup(i->argument ? i->argument : "");
+    g_ptr_array_add(f->mods, m);
+    return;
+  }
+  f->cb(eol < 0 ? NULL : f->mods, f->ud);
+  g_ptr_array_unref(f->mods);
+  g_free(f);
+}
+
+void au_modules_fetch(AuModulesCb cb, gpointer ud) {
+  if (!ready) {
+    cb(NULL, ud);
+    return;
+  }
+  ModFetch *f = g_new0(ModFetch, 1);
+  f->cb = cb;
+  f->ud = ud;
+  f->mods = g_ptr_array_new_with_free_func((GDestroyNotify)mod_free);
+  pa_operation *o = pa_context_get_module_info_list(ctx, module_cb, f);
+  if (o) {
+    pa_operation_unref(o);
+    return;
+  }
+  cb(NULL, ud);
+  g_ptr_array_unref(f->mods);
+  g_free(f);
+}
+
+static void load_cb(pa_context *c, uint32_t index, void *ud) {
+  if (index == PA_INVALID_INDEX)
+    app_log(LOG_ERR, "Creating %s failed: %s", (char *)ud, pa_strerror(pa_context_errno(c)));
+  else
+    app_log(LOG_OK, "Created %s", (char *)ud);
+  g_free(ud);
+}
+
+gboolean au_load_module(const char *name, const char *args, const char *what) {
+  if (!ready)
+    return FALSE;
+  char *w = g_strdup(what);
+  pa_operation *o = pa_context_load_module(ctx, name, args, load_cb, w);
+  if (!o) {
+    app_log(LOG_ERR, "Creating %s failed: %s", what, pa_strerror(pa_context_errno(ctx)));
+    g_free(w);
+    return FALSE;
+  }
+  pa_operation_unref(o);
+  return TRUE;
+}
+
+static void unload_cb(pa_context *c, int success, void *ud) {
+  if (success)
+    app_log(LOG_OK, "Removed %s", (char *)ud);
+  else
+    app_log(LOG_ERR, "Removing %s failed: %s", (char *)ud, pa_strerror(pa_context_errno(c)));
+  g_free(ud);
+}
+
+gboolean au_unload_module(guint32 index, const char *what) {
+  if (!ready)
+    return FALSE;
+  char *w = g_strdup(what);
+  return op(pa_context_unload_module(ctx, index, unload_cb, w), w);
+}
+
+AuEntry *au_default(AuKind k) {
+  return au_find_name(k, k == AU_OUTPUT ? def_sink : k == AU_INPUT ? def_source : NULL);
+}
+
+gboolean au_step_volume(AuEntry *e, int delta) {
+  int cur = au_percent(e), step = ABS(delta);
+  if (!step)
+    return FALSE;
+  /* snap to the step grid so 37% → 40% / 35% */
+  int pct = delta > 0 ? (cur / step + 1) * step : ((cur + step - 1) / step - 1) * step;
+  return au_set_volume(e, pct);
+}
