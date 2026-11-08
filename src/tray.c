@@ -2,6 +2,7 @@
 #include "app.h"
 #include "audio.h"
 #include "config.h"
+#include "preset.h"
 #include "smart.h"
 #include <gio/gio.h>
 #include <glib-unix.h>
@@ -158,6 +159,8 @@ static void default_cb(gpointer ud) {
 
 static void open_cb(gpointer ud) { open_ui(ud); }
 
+static void preset_cb(gpointer ud) { preset_apply(ud); }
+
 static void quit_cb(gpointer ud) {
   (void)ud;
   app_log(LOG_INFO, "Quit from indicator");
@@ -194,6 +197,13 @@ static void build_menu(void) {
   menu_add(NULL, M_SEPARATOR, NULL, NULL, NULL);
   device_section(AU_INPUT, "Microphone");
   menu_add(NULL, M_SEPARATOR, NULL, NULL, NULL);
+  g_auto(GStrv) presets = preset_names();
+  for (char **p = presets; *p; p++) {
+    g_autofree char *label = g_strdup_printf("Preset: %s", *p);
+    menu_add(label, au_ready() ? 0 : M_DISABLED, preset_cb, g_strdup(*p), g_free);
+  }
+  if (*presets)
+    menu_add(NULL, M_SEPARATOR, NULL, NULL, NULL);
   menu_add("Quit", 0, quit_cb, NULL, NULL);
 }
 

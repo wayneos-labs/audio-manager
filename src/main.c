@@ -1,6 +1,7 @@
 #include "app.h"
 #include "audio.h"
 #include "config.h"
+#include "preset.h"
 #include "pw.h"
 #include "smart.h"
 #include "tray.h"
@@ -514,6 +515,58 @@ static void entry_menu(AuEntry *e) {
   ctx_show(c, l, e->label, NULL, 0, entry_menu_cb);
 }
 
+/* ---------- presets ---------- */
+
+enum { P_SAVE, P_APPLY, P_DELETE };
+
+static void preset_save_cb(const char *text, gpointer ud) {
+  (void)ud;
+  if (text)
+    preset_save(g_strstrip((char *)text));
+}
+
+static void preset_delete_cb(int idx, gpointer ud) {
+  MenuCtx *c = ud;
+  if (idx >= 0)
+    preset_delete(c->args->pdata[idx]);
+}
+
+static void presets_cb(int idx, gpointer ud) {
+  MenuCtx *c = ud;
+  if (idx < 0)
+    return;
+  switch (g_array_index(c->acts, int, idx)) {
+  case P_SAVE:
+    ui_prompt("Save preset", "Name for the current defaults, volumes, ports and card profiles\n"
+              "(an existing preset with that name is replaced):", "", FALSE, NULL, preset_save_cb, NULL, NULL);
+    break;
+  case P_APPLY:
+    preset_apply(c->args->pdata[idx]);
+    break;
+  case P_DELETE: {
+    g_auto(GStrv) names = preset_names();
+    MenuCtx *d = ctx_plain(NULL);
+    GPtrArray *l = g_ptr_array_new();
+    for (char **n = names; *n; n++)
+      ctx_add(d, l, 0, *n, "%s", *n);
+    ctx_show(d, l, "Delete preset", NULL, 0, preset_delete_cb);
+    break;
+  }
+  }
+}
+
+static void presets_menu(void) {
+  g_auto(GStrv) names = preset_names();
+  MenuCtx *c = ctx_plain(NULL);
+  GPtrArray *l = g_ptr_array_new();
+  for (char **n = names; *n; n++)
+    ctx_add(c, l, P_APPLY, *n, "▶ %s", *n);
+  ctx_add(c, l, P_SAVE, NULL, "＋ Save current as…");
+  if (*names)
+    ctx_add(c, l, P_DELETE, NULL, "✖ Delete…");
+  ctx_show(c, l, "Presets", *names ? "Apply a saved setup:" : "No presets yet.", 0, presets_cb);
+}
+
 /* ---------- settings ---------- */
 
 static void settings_menu(int sel);
@@ -673,6 +726,7 @@ static void show_help(void) {
           "c  pick one channel for +/- (cycles; details show › on it), again = all\n"
           "1-5  jump to a view    Shift+⇥  previous view\n"
           "v  virtual devices: combined output, loopback, noise-suppressed mic\n"
+          "P  presets: save / apply defaults, volumes, ports and card profiles\n"
           "Apps get their last volume, mute, balance and device back (settings: o)\n"
           "↑↓/jk  select        PgUp/PgDn  page       g/G  first/last\n"
           "⇥  next view (playback · recording · outputs · inputs · cards)\n"
@@ -702,6 +756,7 @@ static void handle_key(const ncinput *ni) {
   case NCKEY_END: case 'G': ui_move(100000); return;
   case 'o': settings_menu(0); return;
   case 'v': au_modules_fetch(virtual_show, NULL); return;
+  case 'P': presets_menu(); return;
   case NCKEY_TAB: ui_cycle_view(ncinput_shift_p(ni) ? -1 : 1); return;
   case '1': case '2': case '3': case '4': case '5': ui_set_view(k - '1'); return;
   case '/': ui_prompt("Search", "Filter by name:", "", FALSE, NULL, search_cb, NULL, NULL); return;

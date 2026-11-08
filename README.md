@@ -11,6 +11,7 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 - **Mouse sliders**: click or drag the volume bars (list and details) and the balance track (details) to set them.
 - **Live level meters** for every output, input and app (peak detection, -60…0 dB, 1.5 s peak hold).
 - **Devices**: set the default output/input (`d`), move an app to another device (`d` on an app), switch ports such as speakers/headphones (`p`) and card profiles such as analog/HDMI/A2DP/HFP (`p` in Cards).
+- **Presets** (`P`): save the default devices, every device's volume, mute, balance and port and every card's profile under a name; apply one from the TUI or the tray menu.
 - **Per-app memory**: an app's last volume, mute, balance and device are restored when it starts playing or recording again.
 - **Hotplug auto-switch**: newly plugged-in hardware (USB, Bluetooth, HDMI) becomes the default.
 - **Virtual devices** (`v`): combined output (all outputs at once), loopback (hear an input on an output), noise-suppressed microphone (WebRTC echo cancellation + noise suppression).
@@ -56,6 +57,7 @@ Use a terminal of at least 72×20 with UTF-8 and true color for the intended loo
 | `d` | Set as default (outputs/inputs) · move to another device (apps) |
 | `p` | Port (outputs/inputs) · profile (cards) |
 | `v` | Virtual devices |
+| `P` | Presets: apply, save current, delete |
 | `o` | Settings, sample rate, buffer size |
 | `Tab` / `Shift+Tab` / `1`–`5` | Next / previous / specific view |
 | `/` / `Esc` | Search / clear search |
@@ -74,7 +76,7 @@ audio-manager --tray
 or start **Audio Manager** from the app drawer (installed as `share/applications/audio-manager.desktop`). It runs in the background; the top-bar icon comes from the bundled GNOME Shell extension `audio-manager@wayneos-labs.github.io`:
 
 - **Left-click**: opens the terminal UI (gnome-terminal, or `x-terminal-emulator`); if it is open but behind other windows, brings it to the front; if it is already in front, closes it.
-- **Right-click menu**: open the UI, mute switches for the default output and microphone, pick the default output and input, quit.
+- **Right-click menu**: open the UI, mute switches for the default output and microphone, pick the default output and input, apply a preset, quit.
 - **Middle-click**: mute / unmute the default output. **Scroll**: its volume.
 - **Icon**: the standard GNOME volume icon for the default output (muted, low, medium, high, above 100%).
 - Automation (hotplug auto-switch, per-app memory) keeps running in the background. It pauses while the terminal UI is open so nothing happens twice.
@@ -97,7 +99,7 @@ Settings (`o`) are saved to `~/.config/audio-manager/config.ini`:
 | Switch to newly plugged-in devices | on |
 | Remember volume and device per app | on |
 
-Per-app memory is stored in the same file as `[app play:<app>]` / `[app rec:<app>]` groups.
+Per-app memory is stored in the same file as `[app play:<app>]` / `[app rec:<app>]` groups. Presets live in `~/.config/audio-manager/presets.ini`; devices missing when a preset is applied are skipped and reported.
 
 Sample rate and buffer size are applied to the running PipeWire right away and saved to `~/.config/pipewire/pipewire.conf.d/50-audio-manager.conf` (`default.clock.rate`, `default.clock.allowed-rates`, `default.clock.quantum`), which PipeWire reads when it starts. Choosing *Auto* removes them; delete the file to undo everything. Virtual devices last until PipeWire restarts.
 

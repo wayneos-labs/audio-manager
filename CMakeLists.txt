@@ -17,6 +17,7 @@ add_executable(audio-manager
   src/audio.c
   src/pw.c
   src/smart.c
+  src/preset.c
   src/tray.c
   src/config.c)
 target_link_libraries(audio-manager PRIVATE PkgConfig::DEPS m)

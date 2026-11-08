@@ -643,7 +643,7 @@ static void draw_footer(int y, int cols) {
     {{"<", "left", '<'},             {">", "right", '>'}},
     {{"d", "default/move", 'd'},     {"p", "port/profile", 'p'}},
     {{"↑↓", "select", 0},            {"⇥", "view", NCKEY_TAB}},
-    {{"c", "channel", 'c'},          {NULL, NULL, 0}},
+    {{"c", "channel", 'c'},          {"P", "presets", 'P'}},
     {{"v", "virtual", 'v'},          {"/", "search", '/'}},
     {{"o", "settings", 'o'},         {NULL, NULL, 0}},
     {{"?", "help", '?'},             {"q", "quit", 'q'}},
