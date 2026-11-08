@@ -50,27 +50,7 @@ audio-manager
 
 Use a terminal of at least 72×20 with UTF-8 and true color for the intended look.
 
-| Key | Action |
-|---|---|
-| `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `g`/`G` | Move selection |
-| `Enter`/`Space` | Entry menu |
-| `+`/`=`/`→` / `-`/`←` | Volume up / down |
-| `m` | Mute / unmute |
-| `<`/`,` / `>`/`.` | Balance left / right |
-| `c` | Pick one channel for `+`/`-` (cycles, then back to all) |
-| `d` | Set as default (outputs/inputs) · move to another device (apps) |
-| `p` | Port (outputs/inputs) · profile (cards) |
-| `n` | Rename an output, input or card |
-| `e` | Equalizer: on/off, preset, output it plays into |
-| `[` / `]` | Pick an equalizer band (Equalizer output selected); then `+`/`-` change it by 1 dB |
-| `v` | Virtual devices |
-| `P` | Presets: apply, save current, delete |
-| `o` | Settings, sample rate, buffer size |
-| `Tab` / `Shift+Tab` / `1`–`5` | Next / previous / specific view |
-| `/` / `Esc` | Search / clear search |
-| `?` / `q` | Help / quit |
-
-In menus: `↑`/`↓` select, `Enter` or `1`–`9` choose, `q`, `←` or `Backspace` cancel.
+See [Keyboard shortcuts](#keyboard-shortcuts) for the full list; `?` shows them inside the app.
 
 **Mouse**: click selects, right-click opens the entry menu. Click or drag a volume bar (list rows and details) or the balance track (details) to set it; the wheel over them steps it, elsewhere it scrolls. Footer shortcuts, the view tabs in the header and the list title are clickable; clickable elements highlight on hover. In menus, hovering selects and clicking chooses; clicking outside closes. Use Shift+drag to select text.
 
@@ -97,6 +77,80 @@ gnome-extensions enable audio-manager@wayneos-labs.github.io
 
 The extension finds the terminal window by its title ("Audio Manager"), which the terminal UI sets on start.
 
+## Keyboard shortcuts
+
+### Anywhere
+
+| Key | Action |
+|---|---|
+| `↑`/`↓` or `k`/`j` | Previous / next entry |
+| `PgUp`/`PgDn` | Up / down 10 entries |
+| `Home`/`g` · `End`/`G` | First / last entry |
+| `Tab` / `Shift+Tab` | Next / previous view |
+| `1` `2` `3` `4` `5` | Playback · Recording · Outputs · Inputs · Cards |
+| `/` | Search by name |
+| `Esc` | Clear the search |
+| `e` | Equalizer menu: on/off, preset, limiter (ceiling, release), output it plays into |
+| `v` | Virtual devices: combined output, loopback, noise-suppressed mic; remove or forget them |
+| `P` | Presets: apply, save current setup, delete |
+| `o` | Settings: auto-switch, per-app memory, sample rate, buffer size |
+| `?` | Help |
+| `q`, `Ctrl+C`, `Ctrl+Q` | Quit |
+
+### Selected entry
+
+| Key | Action |
+|---|---|
+| `Enter` / `Space` | Entry menu (everything below, plus "Volume 100%", "Center balance", "Bluetooth codec…") |
+| `+` `=` `→` / `-` `←` | Volume up / down in 5% steps (0–150%) |
+| `m` | Mute / unmute |
+| `<` `,` / `>` `.` | Balance left / right in 10% steps |
+| `c` | Pick one channel for `+`/`-` (cycles through the channels, then back to all) |
+| `d` | Output/input: make it the default · app: move it to another output/input |
+| `p` | Output/input: switch port · card: switch profile |
+| `n` | Rename an output, input or card (empty name = remove the alias) |
+
+### Equalizer output selected
+
+| Key | Action |
+|---|---|
+| `[` / `]` | Pick the previous / next band (past the last one: back to volume) |
+| `+` / `-` | Raise / lower the picked band by 1 dB (±12 dB) |
+
+### Menus and prompts
+
+| Key | Action |
+|---|---|
+| `↑`/`↓`, `k`/`j`, `Tab` | Move in a menu |
+| `Home` / `End` | First / last item |
+| `Enter` or `1`–`9` | Choose |
+| `q`, `Esc`, `←`, `Backspace` | Close the menu without choosing |
+| `Enter` / `Esc` | Confirm / cancel a text prompt (search, rename, preset name) |
+
+A single `Esc` only takes effect together with the next key press (a notcurses 3.0.7 limitation); `q` or `←` close menus immediately.
+
+### Mouse
+
+| Action | Effect |
+|---|---|
+| Click | Select an entry; choose a menu item |
+| Right-click | Entry menu |
+| Click / drag a volume, channel, balance or band bar | Set it |
+| Wheel over a bar | Step it (volume 5%, balance 10%, band 1 dB) |
+| Wheel elsewhere | Scroll |
+| Click a view tab, the list title or a footer shortcut | Same as its key |
+| Click outside a menu | Close it |
+| `Shift`+drag | Select text (terminal) |
+
+### Top-bar icon
+
+| Action | Effect |
+|---|---|
+| Left click | Open the terminal UI, raise it, or close it when it is in front |
+| Right click | Menu: outputs, inputs, mute switches, equalizer, presets, quit |
+| Middle click | Mute / unmute the default output |
+| Scroll | Default output volume |
+
 ## Configuration
 
 Settings (`o`) are saved to `~/.config/audio-manager/config.ini`:
@@ -118,4 +172,3 @@ Events shown in the log pane are also written to `~/.local/state/audio-manager/e
 - WirePlumber restores stream volumes on its own as well; per-app memory additionally restores the device and balance.
 - Internal streams of virtual devices and level-meter streams (of this app and pavucontrol) are hidden from the lists.
 - Auto-switch only applies to newly plugged-in hardware (its card must have just appeared): switching a card profile or a Bluetooth A2DP↔HFP flip does not steal the default, nor do devices reappearing after a PipeWire restart. Virtual sinks created by other tools are left alone. A newly created combined output or noise-suppressed mic becomes the default right away.
-- A single `Esc` press is only processed together with the next key (a notcurses 3.0.7 limitation); use `q` or `←` to close menus instantly.
