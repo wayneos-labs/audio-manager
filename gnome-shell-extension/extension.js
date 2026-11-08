@@ -51,7 +51,7 @@ class Indicator extends PanelMenu.Button {
     }
 
     _sync() {
-        this._icon.icon_name = this._proxy.IconName || 'audio-volume-muted-symbolic';
+        this._icon.icon_name = this._proxy.IconName || 'audio-manager-symbolic';
     }
 
     vfunc_event(event) {

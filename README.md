@@ -78,7 +78,7 @@ or start **Audio Manager** from the app drawer (installed as `share/applications
 - **Left-click**: opens the terminal UI (gnome-terminal, or `x-terminal-emulator`); if it is open but behind other windows, brings it to the front; if it is already in front, closes it.
 - **Right-click menu**: open the UI, mute switches for the default output and microphone, pick the default output and input, apply a preset, quit.
 - **Middle-click**: mute / unmute the default output. **Scroll**: its volume.
-- **Icon**: the standard GNOME volume icon for the default output (muted, low, medium, high, above 100%).
+- **Icon**: mixer faders, dimmed while the default output is muted.
 - Automation (hotplug auto-switch, per-app memory) keeps running in the background. It pauses while the terminal UI is open so nothing happens twice.
 - Starting it again (e.g. from the app drawer) just opens the terminal UI.
 

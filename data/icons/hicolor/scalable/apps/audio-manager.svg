@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg height="16px" viewBox="0 0 16 16" width="16px" xmlns="http://www.w3.org/2000/svg">
-    <path d="m 7 1.5 l -3.5 3.5 h -2 c -0.554688 0 -1 0.445312 -1 1 v 4 c 0 0.554688 0.445312 1 1 1 h 2 l 3.5 3.5 z" fill="#3584e4"/>
-    <path d="m 9.5 5 c 1.65625 1.65625 1.65625 4.34375 0 6" fill="none" stroke="#3584e4" stroke-linecap="round" stroke-width="1.5"/>
-    <path d="m 11.5 3 c 2.761719 2.761719 2.761719 7.238281 0 10" fill="none" stroke="#3584e4" stroke-linecap="round" stroke-width="1.5"/>
+<!-- audio-manager app icon: mixer faders on a blue tile -->
+<svg height="128px" viewBox="0 0 128 128" width="128px" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+        <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#62a0ea"/>
+            <stop offset="1" stop-color="#1c71d8"/>
+        </linearGradient>
+    </defs>
+    <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#tile)"/>
+    <g fill="#ffffff">
+        <rect x="35" y="24" width="6" height="80" rx="3" fill-opacity="0.45"/>
+        <rect x="61" y="24" width="6" height="80" rx="3" fill-opacity="0.45"/>
+        <rect x="87" y="24" width="6" height="80" rx="3" fill-opacity="0.45"/>
+        <rect x="25" y="62" width="26" height="14" rx="5"/>
+        <rect x="51" y="36" width="26" height="14" rx="5"/>
+        <rect x="77" y="74" width="26" height="14" rx="5"/>
+    </g>
 </svg>

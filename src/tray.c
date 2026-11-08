@@ -110,14 +110,11 @@ static void set_icon(const char *name) {
                                 g_variant_new("(sa{sv}as)", TRAY_IFACE, &changed, NULL), NULL);
 }
 
-/* stock Adwaita icons for the default output's volume */
+/* our own mixer icon (GNOME's volume icon is already in the top bar);
+ * dimmed while the default output is muted or the sound server is gone */
 static void update_icon(void) {
   AuEntry *out = au_default(AU_OUTPUT);
-  int pct = out ? au_percent(out) : 0;
-  set_icon(!out || out->mute || pct == 0 ? "audio-volume-muted-symbolic"
-           : pct > 100 ? "audio-volume-overamplified-symbolic"
-           : pct > 66  ? "audio-volume-high-symbolic"
-           : pct > 33  ? "audio-volume-medium-symbolic" : "audio-volume-low-symbolic");
+  set_icon(!out || out->mute || au_percent(out) == 0 ? "audio-manager-muted-symbolic" : "audio-manager-symbolic");
 }
 
 static void menu_item_free(MenuItem *it) {
@@ -258,7 +255,7 @@ static void method_call(GDBusConnection *c, const char *sender, const char *path
 static GVariant *get_property(GDBusConnection *c, const char *sender, const char *path, const char *iface,
                               const char *prop, GError **err, gpointer ud) {
   (void)c; (void)sender; (void)path; (void)iface; (void)prop; (void)err; (void)ud;
-  return g_variant_new_string(icon ? icon : "audio-volume-muted-symbolic");
+  return g_variant_new_string(icon ? icon : "audio-manager-muted-symbolic");
 }
 
 /* ---------- terminal UI presence ---------- */

@@ -30,6 +30,17 @@ install(DIRECTORY data/icons/ DESTINATION ${CMAKE_INSTALL_DATADIR}/icons)
 install(DIRECTORY gnome-shell-extension/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/gnome-shell/extensions/audio-manager@wayneos-labs.github.io)
 
+# GTK only sees new icons once the theme cache is refreshed (skipped for
+# staged installs: packaging triggers do it there)
+install(CODE "
+  find_program(GTK_ICON_CACHE gtk-update-icon-cache)
+  set(icons \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/icons/hicolor\")
+  if(GTK_ICON_CACHE AND NOT \"\$ENV{DESTDIR}\")
+    message(STATUS \"Updating icon cache: \${icons}\")
+    execute_process(COMMAND \${GTK_ICON_CACHE} -q -t -f \${icons})
+  endif()
+")
+
 # App-drawer entry; Exec gets the install-time prefix (works with --prefix)
 install(CODE "
   file(READ \"${CMAKE_CURRENT_SOURCE_DIR}/data/audio-manager.desktop.in\" desktop)

@@ -26,7 +26,7 @@ cmake -B build && cmake --build build
 - `audio.c` libpulse model (context, subscribe, per-kind entry lists, auto-reconnect)
 - `preset.c` presets in `~/.config/audio-manager/presets.ini` (defaults, device volume/mute/balance/port, card profiles; profiles first, rest after 1.5 s)
 - `smart.c` automation shared by TUI and tray (hotplug auto-switch, per-app memory, default for new virtual devices)
-- `tray.c` `--tray` background mode (pauses automation while TUI owns `…UI` bus name, no meters) · D-Bus iface `io.github.audio_manager.Tray` used by `gnome-shell-extension/` (stock audio-volume-* icon, left/right/middle click, scroll = volume)
+- `tray.c` `--tray` background mode (pauses automation while TUI owns `…UI` bus name, no meters) · D-Bus iface `io.github.audio_manager.Tray` used by `gnome-shell-extension/` (own mixer icon `audio-manager[-muted]-symbolic`, left/right/middle click, scroll = volume)
 - `pw.c` PipeWire clock settings: runtime via `pw-metadata -n settings` (force-rate / force-quantum) + persisted in `~/.config/pipewire/pipewire.conf.d/50-audio-manager.conf` (validate with `pw-config merge context.properties`)
 - `ui.c` notcurses rendering + modals, views: Playback · Recording · Outputs · Inputs · Cards · `main.c` keys, menus, loop · `config.c` ini
 
