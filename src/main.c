@@ -641,8 +641,9 @@ static void show_help(void) {
           "↑↓/jk  select        PgUp/PgDn  page       g/G  first/last\n"
           "⇥  next view (playback · recording · outputs · inputs · cards)\n"
           "/  search    Esc  clear search    o  settings    q  quit\n"
-          "Mouse: click selects, right-click opens the menu, wheel over a volume bar\n"
-          "changes it, wheel elsewhere scrolls; header, footer and list title are clickable.\n"
+          "Mouse: click selects, right-click opens the menu. Click or drag a volume bar\n"
+          "or the balance track (details) to set it; the wheel over them steps it,\n"
+          "elsewhere it scrolls. Header, footer and list title are clickable.\n"
           "Shift+drag selects text.",
           NULL);
 }

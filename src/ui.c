@@ -1,6 +1,7 @@
 #include "ui.h"
 #include "app.h"
 #include "audio.h"
+#include "smart.h"
 #include <math.h>
 #include <stdarg.h>
 #include <string.h>
@@ -51,12 +52,15 @@ typedef struct {
 static GPtrArray *modals;
 
 /* Mouse: clickable regions are registered while drawing each frame. */
-typedef enum { HIT_KEY, HIT_ROW, HIT_VOL, HIT_ITEM, HIT_MODAL } HitKind;
+/* HIT_VOL: volume bar of a list row; HIT_DVOL / HIT_DBAL: volume bar and
+ * balance track in the details panel (act on the selected entry) */
+typedef enum { HIT_KEY, HIT_ROW, HIT_VOL, HIT_DVOL, HIT_DBAL, HIT_ITEM, HIT_MODAL } HitKind;
 
 typedef struct {
   int y, x, h, w;
   HitKind kind;
-  int value; /* key code, list index or menu item index */
+  int value;        /* key code, list index or menu item index */
+  int bar_x, bar_w; /* sliders: the part that maps to a value */
 } Hit;
 
 static GArray *hits;
@@ -65,6 +69,10 @@ static gboolean mouse_inert; /* a modal covers the screen: no hover below it */
 static Hit last_hover;
 static gboolean have_hover;
 static gboolean button_down;
+static gboolean sliding; /* left button held on a slider */
+static Hit slide_hit;
+static AuKind slide_kind; /* entry being changed: the list may reorder meanwhile */
+static guint32 slide_index;
 
 /* ---------- drawing primitives ---------- */
 
@@ -98,7 +106,12 @@ static int fit(const char *s, int cols, int *width) {
 }
 
 static void hit_add(int y, int x, int h, int w, HitKind kind, int value) {
-  Hit hit = {y, x, h, w, kind, value};
+  Hit hit = {y, x, h, w, kind, value, 0, 0};
+  g_array_append_val(hits, hit);
+}
+
+static void hit_slider(int y, int x, int w, HitKind kind, int value, int bar_x, int bar_w) {
+  Hit hit = {y, x, 1, w, kind, value, bar_x, bar_w};
   g_array_append_val(hits, hit);
 }
 
@@ -319,7 +332,7 @@ static void draw_row(int y, int x, int w, AuEntry *e, int idx, gboolean sel) {
   meter(y, rx, METER_W, au_level(e));
   rx += METER_W + 1;
   if (e->has_vol) {
-    hit_add(y, rx, 1, VOL_W, HIT_VOL, idx); /* wheel here changes the volume */
+    hit_slider(y, rx, VOL_W, HIT_VOL, idx, rx, 12); /* click/drag/wheel change the volume */
     vol_bar(y, rx, 12, au_percent(e), e->mute);
     if (e->mute)
       put(y, rx + 13, 5, C_RED, "mute");
@@ -421,6 +434,7 @@ static void balance_row(Cursor *c, AuEntry *e) {
   int vx = label(c, "Balance");
   float b = au_balance(e);
   int pos = (int)lroundf((b + 1) / 2 * 18);
+  hit_slider(c->y, vx, 23, HIT_DBAL, 0, vx + 2, 19);
   put(c->y, vx, 1, C_SUB, "L");
   for (int i = 0; i < 19; i++)
     put(c->y, vx + 2 + i, 1, i == pos ? C_BLUE : i == 9 ? C_DIM : C_BORDER, i == pos ? "●" : i == 9 ? "┼" : "─");
@@ -442,6 +456,7 @@ static void volume_rows(Cursor *c, AuEntry *e) {
     int vx = label(c, "Volume");
     int pct = au_percent(e);
     double db = pa_sw_volume_to_dB(pa_cvolume_max(&e->vol));
+    hit_slider(c->y, vx, 20, HIT_DVOL, 0, vx, 20);
     vol_bar(c->y, vx, 20, pct, e->mute);
     if (db <= PA_DECIBEL_MININFTY)
       putf(c->y++, vx + 21, c->w - 35, C_TEXT, "%d%%  -∞ dB", pct);
@@ -844,6 +859,26 @@ static gboolean same_hit(const Hit *a, const Hit *b) {
   return a->kind == b->kind && a->value == b->value && a->y == b->y && a->x == b->x;
 }
 
+/* sets volume or balance from a column on the slider being dragged; outside
+ * the bar it clamps, so dragging past the ends gives 0% / 100% / full L/R */
+static void slide_to(int x) {
+  AuEntry *e = au_find(slide_kind, slide_index);
+  const Hit *h = &slide_hit;
+  if (!e)
+    return;
+  gboolean ok;
+  if (h->kind == HIT_DBAL) {
+    int cell = CLAMP(x - h->bar_x, 0, h->bar_w - 1), mid = h->bar_w / 2;
+    ok = au_set_balance(e, roundf((float)(cell - mid) / mid * 10) / 10);
+  } else {
+    /* cell i covers up to (i+1)/w of 100%; left of the bar is silence */
+    int pct = x < h->bar_x ? 0 : MIN(x - h->bar_x + 1, h->bar_w) * 100 / h->bar_w;
+    ok = au_set_volume(e, (pct + 2) / 5 * 5);
+  }
+  if (ok)
+    smart_remember(e, NULL);
+}
+
 uint32_t ui_mouse(const ncinput *ni) {
   mouse_y = ni->y;
   mouse_x = ni->x;
@@ -854,12 +889,16 @@ uint32_t ui_mouse(const ncinput *ni) {
    * a held button as repeated button presses: treat those as motion too */
   gboolean button = ni->id >= NCKEY_BUTTON1 && ni->id <= NCKEY_BUTTON3;
   if (button && ni->evtype == NCTYPE_RELEASE) {
-    button_down = FALSE;
+    button_down = sliding = FALSE;
     return 0;
   }
   gboolean drag = button && button_down;
   if (button)
     button_down = TRUE;
+  if (drag && sliding) {
+    slide_to(mouse_x);
+    return 0;
+  }
 
   if (ni->id == NCKEY_MOTION || drag) {
     if (m && m->kind == M_MENU && h && h->kind == HIT_ITEM && m->sel != h->value)
@@ -879,6 +918,10 @@ uint32_t ui_mouse(const ncinput *ni) {
       select_idx(list, h->value);
       return delta < 0 ? '+' : '-';
     }
+    if (!m && h && h->kind == HIT_DVOL)
+      return delta < 0 ? '+' : '-';
+    if (!m && h && h->kind == HIT_DBAL)
+      return delta < 0 ? '>' : '<';
     if (!m)
       return delta < 0 ? NCKEY_UP : NCKEY_DOWN;
     if (m->kind == M_MENU && m->items->len) {
@@ -909,6 +952,17 @@ uint32_t ui_mouse(const ncinput *ni) {
     app_dirty();
     if (right)
       return ' '; /* entry menu */
+  }
+  if (left && (h->kind == HIT_VOL || h->kind == HIT_DVOL || h->kind == HIT_DBAL) &&
+      mouse_x >= h->bar_x && mouse_x < h->bar_x + h->bar_w) {
+    AuEntry *e = ui_selected();
+    if (e) {
+      sliding = TRUE;
+      slide_hit = *h;
+      slide_kind = e->kind;
+      slide_index = e->index;
+      slide_to(mouse_x);
+    }
   }
   return 0;
 }
