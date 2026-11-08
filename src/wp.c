@@ -2,13 +2,15 @@
 #include "app.h"
 #include "audio.h"
 #include "config.h"
+#include "smart.h"
 #include <errno.h>
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 #include <string.h>
 
 #define RULES_FILE "51-audio-manager.lua"
-#define DEFAULTS_DELAY_MS 3000 /* WirePlumber needs a moment to bring devices back */
+#define DEFAULTS_DELAY_MS 1000 /* WirePlumber needs a moment to bring devices back */
+#define RESTORE_TRIES 10
 
 gboolean wp_can_rename(const char *name) {
   return name && (g_str_has_prefix(name, "alsa_") || g_str_has_prefix(name, "bluez_"));
@@ -18,9 +20,9 @@ static void lua_str(GString *s, const char *v) {
   g_string_append_c(s, '"');
   for (const char *p = v; *p; p++) {
     if (*p == '"' || *p == '\\')
-      g_string_append_c(s, '\\');
-    if (*p == '\n')
-      g_string_append(s, "\\n");
+      g_string_append_printf(s, "\\%c", *p);
+    else if ((guchar)*p < 0x20 || *p == 0x7f)
+      g_string_append_printf(s, "\\%03d", (guchar)*p); /* Lua decimal escape */
     else
       g_string_append_c(s, *p);
   }
@@ -71,17 +73,28 @@ void wp_write_aliases(void) {
 
 typedef struct {
   char *out, *in; /* default output / input names before the restart */
+  int tries;
 } Defaults;
 
+/* every second until both previous defaults are back (or give up after
+ * RESTORE_TRIES): devices reappear one by one */
 static gboolean restore_defaults(gpointer data) {
   Defaults *d = data;
   const char *names[] = {d->out, d->in};
+  int missing = 0;
   for (int k = 0; k < 2; k++) {
-    AuEntry *e = names[k] ? au_find_name(k ? AU_INPUT : AU_OUTPUT, names[k]) : NULL;
-    if (e && !au_is_default(e))
+    if (!names[k])
+      continue;
+    AuEntry *e = au_find_name(k ? AU_INPUT : AU_OUTPUT, names[k]);
+    if (!e)
+      missing++;
+    else if (!au_is_default(e))
       au_set_default(e);
   }
-  app_log(LOG_OK, "WirePlumber restarted · device names updated");
+  if (missing && ++d->tries < RESTORE_TRIES)
+    return G_SOURCE_CONTINUE;
+  app_log(missing ? LOG_WARN : LOG_OK, "WirePlumber restarted · device names updated%s",
+          missing ? " · a previous default device did not come back" : "");
   g_free(d->out);
   g_free(d->in);
   g_free(d);
@@ -98,7 +111,7 @@ static void restarted(GObject *src, GAsyncResult *res, gpointer data) {
     g_free(d);
     return;
   }
-  g_timeout_add(DEFAULTS_DELAY_MS, restore_defaults, data);
+  g_timeout_add(DEFAULTS_DELAY_MS, restore_defaults, data); /* repeats until devices are back */
 }
 
 void wp_restart(void) {
@@ -113,6 +126,7 @@ void wp_restart(void) {
   AuEntry *out = au_default(AU_OUTPUT), *in = au_default(AU_INPUT);
   d->out = out ? g_strdup(out->name) : NULL;
   d->in = in ? g_strdup(in->name) : NULL;
+  smart_suspend(RESTORE_TRIES + 3); /* all devices "reappear": not hotplug */
   app_log(LOG_INFO, "Restarting WirePlumber…");
   g_subprocess_wait_check_async(p, NULL, restarted, d);
 }

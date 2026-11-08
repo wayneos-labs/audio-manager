@@ -105,8 +105,20 @@ gboolean preset_save(const char *name) {
 }
 
 /* second phase, after card profiles had time to recreate their devices */
+typedef struct Apply Apply;
+#define PORT_SETTLE_MS 600 /* WirePlumber restores a port's own volume after a switch */
+
+struct Apply {
+  char *name;
+  gboolean again; /* second pass after port switches: volumes only matter now */
+};
+
 static gboolean apply_devices(gpointer data) {
-  g_autofree char *name = data;
+  Apply *a = data;
+  g_autofree char *name = a->name;
+  gboolean again = a->again;
+  g_free(a);
+  gboolean ports = FALSE;
   g_autoptr(GKeyFile) kf = load();
   g_autofree char *grp = group(name);
   g_auto(GStrv) keys = g_key_file_get_keys(kf, grp, NULL, NULL);
@@ -122,8 +134,8 @@ static gboolean apply_devices(gpointer data) {
       missing++;
       continue;
     }
-    if (*f[3] && g_strcmp0(e->active, f[3]) != 0)
-      au_set_option(e, f[3]);
+    if (*f[3] && g_strcmp0(e->active, f[3]) != 0 && !again)
+      ports |= au_set_option(e, f[3]);
     au_set_volume(e, atoi(f[0]));
     if (au_can_balance(e))
       au_set_balance(e, (float)g_ascii_strtod(f[2], NULL));
@@ -139,11 +151,24 @@ static gboolean apply_devices(gpointer data) {
     else if (dev && !e)
       missing++;
   }
+  if (ports) { /* set the volumes once more after WirePlumber's port restore */
+    Apply *b = g_new0(Apply, 1);
+    b->name = g_steal_pointer(&name);
+    b->again = TRUE;
+    g_timeout_add(PORT_SETTLE_MS, apply_devices, b);
+    return G_SOURCE_REMOVE;
+  }
   if (missing)
     app_log(LOG_WARN, "Preset \"%s\" applied · %d saved device%s not present", name, missing, missing == 1 ? "" : "s");
   else
     app_log(LOG_OK, "Preset \"%s\" applied", name);
   return G_SOURCE_REMOVE;
+}
+
+static Apply *apply_new(const char *name) {
+  Apply *a = g_new0(Apply, 1);
+  a->name = g_strdup(name);
+  return a;
 }
 
 gboolean preset_apply(const char *name) {
@@ -168,9 +193,9 @@ gboolean preset_apply(const char *name) {
       switched++;
   }
   if (switched)
-    g_timeout_add(PROFILE_SETTLE_MS, apply_devices, g_strdup(name));
+    g_timeout_add(PROFILE_SETTLE_MS, apply_devices, apply_new(name));
   else
-    apply_devices(g_strdup(name));
+    apply_devices(apply_new(name));
   return TRUE;
 }
 

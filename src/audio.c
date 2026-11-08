@@ -320,10 +320,20 @@ static void event_cb(pa_context *c, const pa_ext_stream_restore_info *i, int eol
   g_free(found);
 }
 
+static void event_read_state(pa_operation *o, void *ud) {
+  if (pa_operation_get_state(o) == PA_OPERATION_CANCELLED)
+    g_free(ud); /* disconnected before the reply */
+}
+
 static void event_read(void) {
-  pa_operation *o = pa_ext_stream_restore_read(ctx, event_cb, g_new0(gboolean, 1));
-  if (o)
-    pa_operation_unref(o); /* not supported by the server: no System sounds entry */
+  gboolean *found = g_new0(gboolean, 1);
+  pa_operation *o = pa_ext_stream_restore_read(ctx, event_cb, found);
+  if (!o) {
+    g_free(found); /* not supported by the server: no System sounds entry */
+    return;
+  }
+  pa_operation_set_state_callback(o, event_read_state, found);
+  pa_operation_unref(o);
 }
 
 /* pipewire-pulse applies stream-restore writes asynchronously: a read right
@@ -1124,16 +1134,25 @@ static void list_codecs_cb(pa_context *c, int success, char *response, void *ud)
   GPtrArray *list = NULL;
   if (success && response) {
     list = g_ptr_array_new_with_free_func((GDestroyNotify)opt_free);
-    char *name, *desc;
-    for (const char *p = response; (p = json_str(p, "name", &name));) {
-      p = json_str(p, "description", &desc);
-      AuOption *o = g_new0(AuOption, 1);
-      o->name = name;
-      o->desc = desc ? desc : g_strdup(name);
-      o->available = TRUE;
-      g_ptr_array_add(list, o);
-      if (!p)
+    /* one {…} object per codec; look for the keys only inside it */
+    for (const char *p = strchr(response, '{'); p; p = strchr(p, '{')) {
+      const char *end = strchr(p, '}');
+      if (!end)
         break;
+      g_autofree char *obj = g_strndup(p, end - p + 1);
+      char *name = NULL, *desc = NULL;
+      json_str(obj, "name", &name);
+      json_str(obj, "description", &desc);
+      if (name) {
+        AuOption *o = g_new0(AuOption, 1);
+        o->name = name;
+        o->desc = desc ? desc : g_strdup(name);
+        o->available = TRUE;
+        g_ptr_array_add(list, o);
+      } else {
+        g_free(desc);
+      }
+      p = end + 1;
     }
   }
   r->cb(list, r->ud);

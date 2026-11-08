@@ -29,7 +29,9 @@ static gboolean limiter = TRUE; /* look-ahead limiter after the EQ, if installed
 static float limit_db = -1.0f;  /* ceiling */
 static float release_s = 0.08f; /* how fast the gain comes back after a peak */
 static float gains[EQ_BANDS];
-static char *target;
+static char *target;     /* output chosen by the user (kept even while it is unplugged) */
+static char *run_target; /* output this run plays into: target, or a stand-in while it is missing */
+static guint appear_id;  /* watchdog: did the EQ output show up after (re)starting? */
 static guint save_id;
 
 /* ---------- state file ---------- */
@@ -99,6 +101,18 @@ static gboolean limiter_active(void) {
  * can follow), shelves at the ends and octave-wide peaks in between. */
 static void write_conf(void) {
   g_autofree char *path = conf_path();
+  /* SPA-JSON string: escape quotes and backslashes of a hand-edited name */
+  const char *t = run_target ? run_target : target;
+  g_autofree char *out = NULL;
+  if (t) {
+    GString *e = g_string_new(NULL);
+    for (const char *p = t; *p; p++) {
+      if (*p == '"' || *p == '\\')
+        g_string_append_c(e, '\\');
+      g_string_append_c(e, *p);
+    }
+    out = g_string_free(e, FALSE);
+  }
   gboolean lim = limiter_active();
   GString *s = g_string_new("# Written by audio-manager (equalizer: e). Run by filter-chain.service.\n"
                             "context.modules = [\n"
@@ -148,8 +162,7 @@ static void write_conf(void) {
                          "        }\n"
                          "    }\n"
                          "]\n",
-                         EQ_SINK, EQ_SINK, target ? " target.object = \"" : "", target ? target : "",
-                         target ? "\"" : "");
+                         EQ_SINK, EQ_SINK, out ? " target.object = \"" : "", out ? out : "", out ? "\"" : "");
   g_autofree char *dir = g_path_get_dirname(path);
   g_autoptr(GError) err = NULL;
   if (g_mkdir_with_parents(dir, 0755) != 0 || !g_file_set_contents(path, s->str, -1, &err))
@@ -164,6 +177,13 @@ static gboolean save_now(gpointer ud) {
   if (enabled)
     write_conf(); /* next filter-chain start uses the same gains */
   return G_SOURCE_REMOVE;
+}
+
+void eq_flush(void) {
+  if (save_id) {
+    g_source_remove(save_id);
+    save_now(NULL);
+  }
 }
 
 static void save_later(void) {
@@ -190,6 +210,24 @@ static void run(const char *what, const char *const *argv) {
     return;
   }
   g_subprocess_wait_check_async(p, NULL, cmd_done, g_strdup(what));
+}
+
+/* systemctl only reports that the unit started: if the filter graph fails to
+ * load (bad config, missing plugin) the EQ output just never appears */
+static gboolean appear_check(gpointer ud) {
+  (void)ud;
+  appear_id = 0;
+  if (enabled && !au_find_name(AU_OUTPUT, EQ_SINK)) {
+    smart_cancel_default(EQ_SINK);
+    app_log(LOG_ERR, "The Equalizer output did not appear · see: journalctl --user -u filter-chain");
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static void watch_appear(void) {
+  if (appear_id)
+    g_source_remove(appear_id);
+  appear_id = g_timeout_add_seconds(10, appear_check, NULL);
 }
 
 /* filter-chain.service reads its conf.d only at start; restarting it only
@@ -291,6 +329,7 @@ const char *eq_preset_match(void) {
 }
 
 /* the EQ must play into a real output, never into itself */
+/* this run's output: the chosen one if present, otherwise a stand-in */
 static const char *pick_target(void) {
   AuEntry *def = au_default(AU_OUTPUT);
   if (target && au_find_name(AU_OUTPUT, target))
@@ -312,18 +351,25 @@ void eq_enable(gboolean on) {
   g_autofree char *path = conf_path();
   if (on) {
     const char *t = pick_target();
-    if (t != target) {
-      g_free(target);
+    g_free(run_target);
+    run_target = g_strdup(t);
+    if (!target) /* first use: remember it as the choice */
       target = g_strdup(t);
-    }
     enabled = TRUE;
     write_conf();
     smart_expect_default(EQ_SINK); /* everything plays through the EQ */
-    AuEntry *out = target ? au_find_name(AU_OUTPUT, target) : NULL;
-    app_log(LOG_OK, "Equalizer on · plays into %s", out ? out->label : target ? target : "the default output");
+    watch_appear();
+    AuEntry *out = run_target ? au_find_name(AU_OUTPUT, run_target) : NULL;
+    app_log(LOG_OK, "Equalizer on · plays into %s%s", out ? out->label : "the default output",
+            g_strcmp0(run_target, target) ? " (chosen output not present)" : "");
   } else {
+    smart_cancel_default(EQ_SINK);
+    if (appear_id)
+      g_source_remove(appear_id);
+    appear_id = 0;
     /* hand the default back before the EQ output disappears */
-    AuEntry *eq = au_find_name(AU_OUTPUT, EQ_SINK), *out = target ? au_find_name(AU_OUTPUT, target) : NULL;
+    const char *back = run_target ? run_target : target;
+    AuEntry *eq = au_find_name(AU_OUTPUT, EQ_SINK), *out = back ? au_find_name(AU_OUTPUT, back) : NULL;
     if (eq && au_is_default(eq) && out)
       au_set_default(out);
     enabled = FALSE;
@@ -337,14 +383,17 @@ void eq_enable(gboolean on) {
 }
 
 void eq_set_target(const char *sink) {
-  if (!sink || g_strcmp0(sink, EQ_SINK) == 0 || g_strcmp0(sink, target) == 0)
+  if (!sink || g_strcmp0(sink, EQ_SINK) == 0 || (g_strcmp0(sink, target) == 0 && g_strcmp0(sink, run_target) == 0))
     return;
   g_free(target);
   target = g_strdup(sink);
+  g_free(run_target);
+  run_target = g_strdup(sink);
   save_state();
   if (enabled) {
     write_conf();
     restart_service();
+    watch_appear();
   }
   AuEntry *out = au_find_name(AU_OUTPUT, sink);
   app_log(LOG_OK, "Equalizer plays into %s", out ? out->label : sink);
@@ -362,6 +411,7 @@ void eq_set_limiter(gboolean on) {
   if (enabled) {
     write_conf();
     restart_service();
+    watch_appear();
   }
   if (on)
     app_log(LOG_OK, "Equalizer limiter on · ceiling %.1f dB · release %.0f ms", limit_db, release_s * 1000);

@@ -286,7 +286,7 @@ static void ns_cb(int idx, gpointer ud) {
   }
 }
 
-enum { V_COMBINE, V_LOOPBACK, V_NS, V_REMOVE };
+enum { V_COMBINE, V_LOOPBACK, V_NS, V_REMOVE, V_FORGET };
 
 /* ud: "index\tname\targs\tdescription" as shown in the menu */
 static void remove_checked(GPtrArray *mods, gpointer ud) {
@@ -321,6 +321,12 @@ static void virtual_cb(int idx, gpointer ud) {
     device_pick(AU_INPUT, FALSE, "Noise suppression",
                 "Creates a cleaned-up copy of this microphone and makes it the default input.", NULL, ns_cb);
     break;
+  case V_FORGET: {
+    g_auto(GStrv) f = g_strsplit(c->args->pdata[idx], "\t", 3);
+    pw_virtual_forget(f[0], f[1]);
+    app_log(LOG_OK, "Forgot saved %s", f[2]);
+    break;
+  }
   case V_REMOVE:
     /* module ids get reused: check it is still the one the menu showed */
     au_modules_fetch(remove_checked, g_strdup(c->args->pdata[idx]));
@@ -347,6 +353,24 @@ static void virtual_show(GPtrArray *mods, gpointer ud) {
     g_autofree char *arg = g_strdup_printf("%u\t%s\t%s\t%s", m->index, m->name, m->args, desc);
     ctx_add(c, l, V_REMOVE, arg, "✖ Remove %s%s", desc,
             pw_virtual_saved(m->name, m->args) ? "" : "  (until PipeWire restarts)");
+  }
+  /* saved but not loaded (failed at start, or unloaded elsewhere) */
+  g_autoptr(GPtrArray) saved = pw_virtual_list();
+  for (guint i = 0; i < saved->len; i++) {
+    g_auto(GStrv) f = g_strsplit(saved->pdata[i], " ", 2);
+    if (!f[0] || !f[1])
+      continue;
+    gboolean loaded = FALSE;
+    for (guint j = 0; j < mods->len && !loaded; j++) {
+      AuModule *m = mods->pdata[j];
+      loaded = g_str_equal(m->name, f[0]) && g_str_equal(m->args, f[1]);
+    }
+    if (loaded)
+      continue;
+    AuModule tmp = {0, f[0], f[1]};
+    g_autofree char *desc = mod_desc(&tmp);
+    g_autofree char *arg = g_strdup_printf("%s\t%s\t%s", f[0], f[1], desc ? desc : f[0]);
+    ctx_add(c, l, V_FORGET, arg, "✖ Forget saved %s  (not loaded)", desc ? desc : f[0]);
   }
   ctx_show(c, l, "Virtual devices", "New ones are kept across restarts (~/.config/pipewire/pipewire-pulse.conf.d).",
            0, virtual_cb);
@@ -496,8 +520,13 @@ static void rename_cb(const char *text, gpointer ud) {
   if (!text || !e)
     return;
   g_autofree char *alias = g_strstrip(g_strdup(text));
-  /* typing the device's own name back is the same as resetting */
-  const char *set = *alias && g_strcmp0(alias, e->desc) != 0 ? alias : NULL;
+  const char *cur = config_alias(e->name);
+  /* Unchanged input is a no-op. Once WirePlumber applies an alias the
+   * device reports it as its own description, so "same as e->desc" can't
+   * mean "reset" — only an empty name does. */
+  if (*alias ? g_strcmp0(alias, cur ? cur : e->desc) == 0 : !cur)
+    return;
+  const char *set = *alias ? alias : NULL;
   if (!config_set_alias(e->name, set)) {
     app_log(LOG_WARN, "%s can't be renamed (unusual device name)", e->label);
     return;
@@ -507,7 +536,7 @@ static void rename_cb(const char *text, gpointer ud) {
   if (set)
     app_log(LOG_OK, "%s → %s", old, set);
   else
-    app_log(LOG_OK, "%s: back to its own name (%s)", old, e->desc);
+    app_log(LOG_OK, "%s: alias removed%s", old, wp_can_rename(e->name) ? " (own name returns once WirePlumber restarts)" : "");
   if (!wp_can_rename(e->name))
     return; /* virtual devices: only shown here */
   wp_write_aliases();
@@ -519,7 +548,9 @@ static void rename_cb(const char *text, gpointer ud) {
 static void rename_entry(AuEntry *e) {
   if (e->kind < AU_OUTPUT || e->monitor || !e->desc)
     return; /* devices and cards only */
-  g_autofree char *text = g_strdup_printf("New name (empty = the device's own name: %s):", e->desc);
+  const char *cur = config_alias(e->name);
+  g_autofree char *text = cur ? g_strdup("New name (empty = remove the alias and use the device's own name):")
+                              : g_strdup_printf("New name (empty or unchanged = keep \"%s\"):", e->desc);
   MenuCtx *c = ctx_new(e);
   ui_prompt("Rename", text, e->label, FALSE, NULL, rename_cb, c, (GDestroyNotify)ctx_free);
 }
@@ -1106,6 +1137,7 @@ int main(int argc, char **argv) {
   g_main_loop_run(loop);
 
   config_flush(); /* before releasing the name: the tray reloads the config when it vanishes */
+  eq_flush();
   g_bus_unown_name(ui_name);
   au_stop();
   ui_stop();

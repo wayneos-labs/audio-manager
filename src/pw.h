@@ -29,3 +29,4 @@ const char *pw_persist_path_display(void);        /* with ~ for messages */
 gboolean pw_virtual_save(const char *module, const char *args);
 void pw_virtual_forget(const char *module, const char *args);
 gboolean pw_virtual_saved(const char *module, const char *args);
+GPtrArray *pw_virtual_list(void); /* saved "module args" strings; unref when done */

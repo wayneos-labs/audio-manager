@@ -200,7 +200,9 @@ static void build_menu(void) {
   menu_add(NULL, M_SEPARATOR, NULL, NULL, NULL);
   device_section(AU_INPUT, "Microphone");
   menu_add(NULL, M_SEPARATOR, NULL, NULL, NULL);
-  menu_add("Equalizer", M_CHECK | (eq_enabled() ? M_CHECKED : 0) | (au_ready() ? 0 : M_DISABLED), eq_cb, NULL, NULL);
+  /* while the terminal UI is open it owns the EQ state */
+  menu_add(ui_open ? "Equalizer  (in Audio Manager)" : "Equalizer",
+           M_CHECK | (eq_enabled() ? M_CHECKED : 0) | (au_ready() && !ui_open ? 0 : M_DISABLED), eq_cb, NULL, NULL);
   menu_add(NULL, M_SEPARATOR, NULL, NULL, NULL);
   g_auto(GStrv) presets = preset_names();
   for (char **p = presets; *p; p++) {
@@ -343,6 +345,7 @@ int tray_main(void) {
                  on_lost, NULL, NULL);
   g_main_loop_run(app_main_loop());
   config_flush();
+  eq_flush();
   au_stop();
   return exit_status;
 }

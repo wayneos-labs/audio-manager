@@ -228,3 +228,7 @@ gboolean pw_virtual_saved(const char *module, const char *args) {
   g_autofree char *cmd = g_strconcat(module, " ", args, NULL);
   return virtual_find(cmds, cmd) >= 0;
 }
+
+GPtrArray *pw_virtual_list(void) {
+  return virtual_load();
+}

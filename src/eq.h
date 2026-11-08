@@ -19,6 +19,7 @@ extern const char *const eq_preset_names[];
 extern const int eq_npresets;
 
 void eq_load(void);
+void eq_flush(void);                  /* write pending changes now (on exit) */
 gboolean eq_enabled(void);
 const char *eq_target(void);          /* output the EQ plays into (name), NULL = not set */
 float eq_gain(int band);              /* dB */
