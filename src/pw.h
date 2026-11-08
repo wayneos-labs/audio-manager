@@ -16,3 +16,9 @@ typedef void (*PwSettingsCb)(const PwSettings *s, gpointer ud); /* s NULL: faile
 
 void pw_settings_fetch(PwSettingsCb cb, gpointer ud);
 void pw_settings_set(const char *key, int value); /* "clock.force-rate" / "clock.force-quantum", 0 = auto */
+
+/* Persistent defaults in ~/.config/pipewire/pipewire.conf.d/50-audio-manager.conf,
+ * read when PipeWire starts. 0 = not set; both 0 removes the file. */
+void pw_persist_load(int *rate, int *quantum);
+gboolean pw_persist_save(int rate, int quantum); /* FALSE on error (logged) or when the file was removed */
+const char *pw_persist_path_display(void);        /* with ~ for messages */

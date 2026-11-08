@@ -487,6 +487,7 @@ static void settings_menu(int sel);
 /* PipeWire clock settings as last read for the settings menu */
 static PwSettings pws;
 static gboolean have_pws;
+static int saved_rate, saved_quantum; /* in our pipewire.conf.d file, 0 = not set */
 
 static const int rates[] = {44100, 48000, 88200, 96000, 176400, 192000};
 
@@ -494,30 +495,47 @@ static double ms(int quantum, int rate) {
   return rate ? quantum * 1000.0 / rate : 0;
 }
 
+/* fixed = forced right now, or saved for future PipeWire starts */
+static int fixed_rate(void) { return pws.force_rate ? pws.force_rate : saved_rate; }
+static int fixed_quantum(void) { return pws.force_quantum ? pws.force_quantum : saved_quantum; }
+static int eff_rate(void) { return fixed_rate() ? fixed_rate() : pws.rate; }
+
+/* applies now (runtime force) and saves for the next PipeWire start */
+static void fix_clock(int rate, int quantum) {
+  saved_rate = rate;
+  saved_quantum = quantum;
+  if (pw_persist_save(rate, quantum))
+    app_log(LOG_INFO, "Saved to %s", pw_persist_path_display());
+}
+
 static void rate_cb(int idx, gpointer ud) {
   (void)ud;
   if (idx < 0)
     return;
   int v = idx ? rates[idx - 1] : 0;
+  gboolean was_saved = saved_rate != 0;
   pw_settings_set("clock.force-rate", v);
+  fix_clock(v, saved_quantum);
   if (v)
-    app_log(LOG_OK, "Sample rate forced to %d Hz (until PipeWire restarts)", v);
+    app_log(LOG_OK, "Sample rate fixed at %d Hz", v);
   else
-    app_log(LOG_OK, "Sample rate back to automatic (%d Hz default)", pws.rate);
+    app_log(LOG_OK, "Sample rate back to automatic%s", was_saved ? " (fully after the next PipeWire restart)" : "");
 }
 
 static void rate_menu(void) {
+  int fixed = fixed_rate();
   GPtrArray *l = g_ptr_array_new_with_free_func(g_free);
-  g_ptr_array_add(l, g_strdup_printf("%s Auto  (default %d Hz)", pws.force_rate ? "○" : "●", pws.rate));
+  g_ptr_array_add(l, g_strdup_printf("%s Auto  (default %d Hz)", fixed ? "○" : "●", pws.rate));
   int sel = 0;
   for (guint i = 0; i < G_N_ELEMENTS(rates); i++) {
-    if (rates[i] == pws.force_rate)
+    if (rates[i] == fixed)
       sel = i + 1;
-    g_ptr_array_add(l, g_strdup_printf("%s %d Hz", rates[i] == pws.force_rate ? "●" : "○", rates[i]));
+    g_ptr_array_add(l, g_strdup_printf("%s %d Hz", rates[i] == fixed ? "●" : "○", rates[i]));
   }
   g_ptr_array_add(l, NULL);
-  g_autofree char *text = g_strdup_printf("Forces the PipeWire graph rate until PipeWire restarts.\n"
-                                          "Allowed rates for automatic switching: %s", pws.allowed ? pws.allowed : "?");
+  g_autofree char *text = g_strdup_printf("Applied now and kept across restarts (%s).\n"
+                                          "Allowed rates for automatic switching: %s",
+                                          pw_persist_path_display(), pws.allowed ? pws.allowed : "?");
   ui_menu("Sample rate", text, (char **)l->pdata, sel, NULL, rate_cb, NULL, NULL);
   g_ptr_array_unref(l);
 }
@@ -535,29 +553,30 @@ static void quantum_cb(int idx, gpointer ud) {
   if (idx < 0)
     return;
   int v = idx ? quantum_at(idx - 1) : 0;
-  int rate = pws.force_rate ? pws.force_rate : pws.rate;
+  gboolean was_saved = saved_quantum != 0;
   pw_settings_set("clock.force-quantum", v);
+  fix_clock(saved_rate, v);
   if (v)
-    app_log(LOG_OK, "Buffer size forced to %d samples · %.1f ms (until PipeWire restarts)", v, ms(v, rate));
+    app_log(LOG_OK, "Buffer size fixed at %d samples · %.1f ms", v, ms(v, eff_rate()));
   else
-    app_log(LOG_OK, "Buffer size back to automatic (%d samples default)", pws.quantum);
+    app_log(LOG_OK, "Buffer size back to automatic%s", was_saved ? " (fully after the next PipeWire restart)" : "");
 }
 
 static void quantum_menu(void) {
-  int rate = pws.force_rate ? pws.force_rate : pws.rate;
+  int rate = eff_rate(), fixed = fixed_quantum();
   GPtrArray *l = g_ptr_array_new_with_free_func(g_free);
-  g_ptr_array_add(l, g_strdup_printf("%s Auto  (default %d · %.1f ms)", pws.force_quantum ? "○" : "●", pws.quantum,
+  g_ptr_array_add(l, g_strdup_printf("%s Auto  (default %d · %.1f ms)", fixed ? "○" : "●", pws.quantum,
                                      ms(pws.quantum, rate)));
   int sel = 0;
   for (int i = 0; quantum_at(i) <= MAX(pws.max_quantum, 16); i++) {
     int q = quantum_at(i);
-    if (q == pws.force_quantum)
+    if (q == fixed)
       sel = i + 1;
-    g_ptr_array_add(l, g_strdup_printf("%s %5d samples  %6.1f ms", q == pws.force_quantum ? "●" : "○", q, ms(q, rate)));
+    g_ptr_array_add(l, g_strdup_printf("%s %5d samples  %6.1f ms", q == fixed ? "●" : "○", q, ms(q, rate)));
   }
   g_ptr_array_add(l, NULL);
   ui_menu("Buffer size (quantum)",
-          "Smaller = lower latency, more risk of crackling. Forced until PipeWire restarts.",
+          "Smaller = lower latency, more risk of crackling. Applied now and kept across restarts.",
           (char **)l->pdata, sel, NULL, quantum_cb, NULL, NULL);
   g_ptr_array_unref(l);
 }
@@ -581,20 +600,20 @@ static void settings_show(const PwSettings *s, gpointer ud) {
   have_pws = s != NULL;
   pws = s ? *s : (PwSettings){0};
   pws.allowed = s ? g_strdup(s->allowed) : NULL;
+  pw_persist_load(&saved_rate, &saved_quantum);
 
   GPtrArray *l = g_ptr_array_new_with_free_func(g_free);
   for (int i = 0; i < config_nopts; i++)
     g_ptr_array_add(l, g_strdup_printf("%s  %s", *config_opts[i].value ? "[✓]" : "[ ]", config_opts[i].label));
-  int rate = pws.force_rate ? pws.force_rate : pws.rate;
-  int q = pws.force_quantum ? pws.force_quantum : pws.quantum;
+  int rate = eff_rate();
+  int q = fixed_quantum() ? fixed_quantum() : pws.quantum;
   if (!have_pws) {
     g_ptr_array_add(l, g_strdup("⇄  Sample rate: unavailable (pw-metadata failed)"));
     g_ptr_array_add(l, g_strdup("⇄  Buffer size: unavailable"));
   } else {
-    g_ptr_array_add(l, pws.force_rate ? g_strdup_printf("⇄  Sample rate: %d Hz (forced)", rate)
-                                      : g_strdup_printf("⇄  Sample rate: auto (%d Hz)", rate));
-    g_ptr_array_add(l, pws.force_quantum ? g_strdup_printf("⇄  Buffer size: %d · %.1f ms (forced)", q, ms(q, rate))
-                                         : g_strdup_printf("⇄  Buffer size: auto (%d · %.1f ms)", q, ms(q, rate)));
+    g_ptr_array_add(l, g_strdup_printf("⇄  Sample rate: %s (%d Hz)", fixed_rate() ? "fixed" : "auto", rate));
+    g_ptr_array_add(l, g_strdup_printf("⇄  Buffer size: %s (%d · %.1f ms)", fixed_quantum() ? "fixed" : "auto", q,
+                                       ms(q, rate)));
   }
   g_ptr_array_add(l, NULL);
   ui_menu("Settings", "Saved to ~/.config/audio-manager/config.ini", (char **)l->pdata, GPOINTER_TO_INT(ud), NULL,
