@@ -28,6 +28,7 @@ cmake -B build && cmake --build build
 - `smart.c` automation shared by TUI and tray (hotplug auto-switch, per-app memory, default for new virtual devices)
 - `tray.c` `--tray` background mode (pauses automation while TUI owns `…UI` bus name, no meters) · D-Bus iface `io.github.audio_manager.Tray` used by `gnome-shell-extension/` (own mixer icon `audio-manager[-muted]-symbolic`, left/right/middle click, scroll = volume)
 - System sounds = playback pseudo-entry `AU_EVENT_INDEX` backed by ext-stream-restore `sink-input-by-media-role:event`; pipewire-pulse returns stale data right after a write → re-read after 300 ms
+- `wp.c` aliases → WirePlumber 0.4 Lua rules (`~/.config/wireplumber/{main,bluetooth}.lua.d/51-audio-manager.lua`); `wp_restart()` restarts wireplumber and re-sets the previous defaults (a WP restart can pick other ones)
 - `pw.c` virtual devices persisted as `pulse.cmd` in `~/.config/pipewire/pipewire-pulse.conf.d/50-audio-manager.conf`; PipeWire clock settings: runtime via `pw-metadata -n settings` (force-rate / force-quantum) + persisted in `~/.config/pipewire/pipewire.conf.d/50-audio-manager.conf` (validate with `pw-config merge context.properties`)
 - `ui.c` notcurses rendering + modals, views: Playback · Recording · Outputs · Inputs · Cards · `main.c` keys, menus, loop · `config.c` ini
 

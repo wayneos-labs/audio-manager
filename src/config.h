@@ -33,4 +33,5 @@ void config_app_set(const char *key, int percent, gboolean mute, float balance, 
 void config_flush(void); /* writes a pending save now */
 /* device/card display names chosen by the user ([aliases]) */
 const char *config_alias(const char *name);
+GHashTable *config_aliases(void); /* name → alias, borrowed */
 gboolean config_set_alias(const char *name, const char *alias); /* NULL/"" removes; FALSE if name unusable */

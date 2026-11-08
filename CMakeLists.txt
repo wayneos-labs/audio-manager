@@ -19,6 +19,7 @@ add_executable(audio-manager
   src/smart.c
   src/preset.c
   src/tray.c
+  src/wp.c
   src/config.c)
 target_link_libraries(audio-manager PRIVATE PkgConfig::DEPS m)
 target_compile_options(audio-manager PRIVATE -Wall -Wextra)

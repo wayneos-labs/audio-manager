@@ -5,6 +5,7 @@
 #include "pw.h"
 #include "smart.h"
 #include "tray.h"
+#include "wp.h"
 #include "ui.h"
 #include <gio/gio.h>
 #include <glib-unix.h>
@@ -475,6 +476,14 @@ static void device_action(AuEntry *e) {
 
 /* ---------- rename (alias) ---------- */
 
+static void gnome_cb(int idx, gpointer ud) {
+  (void)ud;
+  if (idx == 0)
+    wp_restart();
+  else if (idx == 1)
+    app_log(LOG_INFO, "Names show in GNOME after the next login");
+}
+
 static void rename_cb(const char *text, gpointer ud) {
   MenuCtx *c = ud;
   AuEntry *e = ctx_entry(c);
@@ -493,6 +502,12 @@ static void rename_cb(const char *text, gpointer ud) {
     app_log(LOG_OK, "%s → %s", old, set);
   else
     app_log(LOG_OK, "%s: back to its own name (%s)", old, e->desc);
+  if (!wp_can_rename(e->name))
+    return; /* virtual devices: only shown here */
+  wp_write_aliases();
+  char *items[] = {"Apply now  (restarts WirePlumber · sound drops for a moment)", "Later  (at next login)", NULL};
+  ui_menu("Show in GNOME too?", "The new name is saved for WirePlumber, which GNOME and all other apps "
+          "use. It reads names only when it starts.", items, 0, NULL, gnome_cb, NULL, NULL);
 }
 
 static void rename_entry(AuEntry *e) {

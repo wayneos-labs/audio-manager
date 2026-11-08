@@ -135,3 +135,5 @@ gboolean config_set_alias(const char *name, const char *alias) {
   config_save();
   return TRUE;
 }
+
+GHashTable *config_aliases(void) { return aliases; }
