@@ -1,0 +1,108 @@
+# audio-manager
+
+Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse and handles system-wide and per-app sound settings in one place: volumes, devices, ports, card profiles, virtual devices and PipeWire clock settings.
+
+## Features
+
+- **Five views** (`Tab`): Playback (apps), Recording (apps), Outputs, Inputs, Cards. Lists update live; the default device is marked `●` and sorted first.
+- **Volume & mute**: `+`/`-` in 5% steps up to 150%, `m` mutes, mouse wheel over a volume bar changes it. Per-channel volumes and dB are shown in the details.
+- **Balance** (`<`/`>`): shift left/right in 10% steps, center from the menu.
+- **Live level meters** for every output, input and app (peak detection, -60…0 dB).
+- **Devices**: set the default output/input (`d`), move an app to another device (`d` on an app), switch ports such as speakers/headphones (`p`) and card profiles such as analog/HDMI/A2DP/HFP (`p` in Cards).
+- **Per-app memory**: an app's last volume, mute, balance and device are restored when it starts playing or recording again.
+- **Hotplug auto-switch**: newly plugged-in hardware (USB, Bluetooth, HDMI) becomes the default.
+- **Virtual devices** (`v`): combined output (all outputs at once), loopback (hear an input on an output), noise-suppressed microphone (WebRTC echo cancellation + noise suppression).
+- **PipeWire settings** (`o`): force the sample rate (44.1–192 kHz) and buffer size / latency (quantum).
+
+## Requirements
+
+Ubuntu 24.04 (or similar) with PipeWire (pipewire-pulse) or PulseAudio.
+
+```sh
+sudo apt install build-essential cmake pkg-config libglib2.0-dev libnotcurses-core-dev \
+                 libpulse-dev pipewire-bin
+```
+
+`pipewire-bin` provides `pw-metadata`, used for the sample rate and buffer size settings.
+
+## Build & install
+
+```sh
+cmake -B build
+cmake --build build
+./build/audio-manager          # run from the build directory
+sudo cmake --install build     # installs to /usr/local (binary, app-drawer entry, icon, shell extension)
+cmake --install build --prefix ~/.local   # or just for your user, no sudo
+```
+
+## Usage
+
+```sh
+audio-manager
+```
+
+Use a terminal of at least 72×20 with UTF-8 and true color for the intended look.
+
+| Key | Action |
+|---|---|
+| `↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `g`/`G` | Move selection |
+| `Enter`/`Space` | Entry menu |
+| `+`/`=`/`→` / `-`/`←` | Volume up / down |
+| `m` | Mute / unmute |
+| `<`/`,` / `>`/`.` | Balance left / right |
+| `d` | Set as default (outputs/inputs) · move to another device (apps) |
+| `p` | Port (outputs/inputs) · profile (cards) |
+| `v` | Virtual devices |
+| `o` | Settings, sample rate, buffer size |
+| `Tab` / `/` / `Esc` | Next view / search / clear search |
+| `?` / `q` | Help / quit |
+
+In menus: `↑`/`↓` select, `Enter` or `1`–`9` choose, `q`, `←` or `Backspace` cancel.
+
+**Mouse**: click selects, right-click opens the entry menu, the wheel over a volume bar changes the volume, elsewhere it scrolls. Footer shortcuts, the view tabs in the header and the list title are clickable; clickable elements highlight on hover. In menus, hovering selects and clicking chooses; clicking outside closes. Use Shift+drag to select text.
+
+## Top-bar indicator (background mode)
+
+```sh
+audio-manager --tray
+```
+
+or start **Audio Manager** from the app drawer (installed as `share/applications/audio-manager.desktop`). It runs in the background; the top-bar icon comes from the bundled GNOME Shell extension `audio-manager@wayneos-labs.github.io`:
+
+- **Left-click**: opens the terminal UI (gnome-terminal, or `x-terminal-emulator`); if it is open but behind other windows, brings it to the front; if it is already in front, closes it.
+- **Right-click menu**: open the UI, mute switches for the default output and microphone, pick the default output and input, quit.
+- **Middle-click**: mute / unmute the default output. **Scroll**: its volume.
+- **Icon**: the standard GNOME volume icon for the default output (muted, low, medium, high, above 100%).
+- Automation (hotplug auto-switch, per-app memory) keeps running in the background. It pauses while the terminal UI is open so nothing happens twice.
+- Starting it again (e.g. from the app drawer) just opens the terminal UI.
+
+The extension is installed with the program. Enable it once and reload GNOME Shell (X11: Alt+F2, `r`, Enter; Wayland: log out and in):
+
+```sh
+gnome-extensions enable audio-manager@wayneos-labs.github.io
+```
+
+The extension finds the terminal window by its title ("Audio Manager"), which the terminal UI sets on start.
+
+## Configuration
+
+Settings (`o`) are saved to `~/.config/audio-manager/config.ini`:
+
+| Setting | Default |
+|---|---|
+| Switch to newly plugged-in devices | on |
+| Remember volume and device per app | on |
+
+Per-app memory is stored in the same file as `[app play:<app>]` / `[app rec:<app>]` groups.
+
+Sample rate, buffer size and virtual devices are applied to the running PipeWire and last until it restarts.
+
+Events shown in the log pane are also written to `~/.local/state/audio-manager/events.log` (rotated to `events.log.1` above 1 MiB).
+
+## Notes
+
+- Apps are identified by their application id, falling back to the process binary or name.
+- WirePlumber restores stream volumes on its own as well; per-app memory additionally restores the device and balance.
+- Internal streams of virtual devices and level-meter streams (of this app and pavucontrol) are hidden from the lists.
+- Auto-switch only applies to hardware devices; virtual sinks created by other tools are left alone. A newly created combined output or noise-suppressed mic becomes the default right away.
+- A single `Esc` press is only processed together with the next key (a notcurses 3.0.7 limitation); use `q` or `←` to close menus instantly.
