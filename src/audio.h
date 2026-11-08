@@ -84,7 +84,8 @@ typedef struct {
 typedef void (*AuModulesCb)(GPtrArray *mods, gpointer ud); /* AuModule, borrowed; NULL: failed */
 
 void au_modules_fetch(AuModulesCb cb, gpointer ud);
-gboolean au_load_module(const char *name, const char *args, const char *what); /* what: for the log */
+/* what: for the log; keep: also run it when PipeWire starts (pw_virtual_save) */
+gboolean au_load_module(const char *name, const char *args, const char *what, gboolean keep);
 gboolean au_unload_module(guint32 index, const char *what);
 
 /* Bluetooth codecs of a bluez card for its active profile (AuOption list,

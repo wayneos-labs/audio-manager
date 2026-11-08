@@ -213,7 +213,7 @@ static void create_combined(void) {
   g_autofree char *args = g_strdup_printf("sink_name=%s sink_properties='device.description=\"Combined output\"' "
                                           "slaves=\"%s\"", name, slaves->str);
   g_string_free(slaves, TRUE);
-  if (au_load_module("module-combine-sink", args, "combined output")) {
+  if (au_load_module("module-combine-sink", args, "combined output", TRUE)) {
     smart_expect_default(name);
   }
 }
@@ -228,7 +228,7 @@ static void loopback_sink_cb(int idx, gpointer ud) {
                                           c->extra, (char *)c->args->pdata[idx]);
   g_autofree char *what = g_strdup_printf("loopback %s → %s", label_of(AU_INPUT, c->extra),
                                           label_of(AU_OUTPUT, c->args->pdata[idx]));
-  au_load_module("module-loopback", args, what);
+  au_load_module("module-loopback", args, what, TRUE);
 }
 
 /* lists outputs or inputs (monitors too when asked) as a pick menu */
@@ -279,7 +279,7 @@ static void ns_cb(int idx, gpointer ud) {
       src, out && arg_safe(out->name) ? " sink_master=\"" : "", out && arg_safe(out->name) ? out->name : "",
       out && arg_safe(out->name) ? "\"" : "", name, name, label);
   g_autofree char *what = g_strdup_printf("noise suppression on %s", mic ? mic->label : src);
-  if (au_load_module("module-echo-cancel", args, what)) {
+  if (au_load_module("module-echo-cancel", args, what, TRUE)) {
     smart_expect_default(name);
   }
 }
@@ -297,9 +297,11 @@ static void remove_checked(GPtrArray *mods, gpointer ud) {
     AuModule *m = mods->pdata[i];
     if (m->index == index && g_str_equal(m->name, f[1]) && g_str_equal(m->args, f[2])) {
       au_unload_module(index, f[3]);
+      pw_virtual_forget(m->name, m->args);
       return;
     }
   }
+  pw_virtual_forget(f[1], f[2]); /* gone already: don't bring it back on restart */
   app_log(LOG_WARN, "%s is already gone", f[3]);
 }
 
@@ -341,9 +343,11 @@ static void virtual_show(GPtrArray *mods, gpointer ud) {
     if (!desc)
       continue;
     g_autofree char *arg = g_strdup_printf("%u\t%s\t%s\t%s", m->index, m->name, m->args, desc);
-    ctx_add(c, l, V_REMOVE, arg, "✖ Remove %s", desc);
+    ctx_add(c, l, V_REMOVE, arg, "✖ Remove %s%s", desc,
+            pw_virtual_saved(m->name, m->args) ? "" : "  (until PipeWire restarts)");
   }
-  ctx_show(c, l, "Virtual devices", "They last until PipeWire restarts.", 0, virtual_cb);
+  ctx_show(c, l, "Virtual devices", "New ones are kept across restarts (~/.config/pipewire/pipewire-pulse.conf.d).",
+           0, virtual_cb);
 }
 
 /* ---------- volume, mute, balance ---------- */

@@ -16,7 +16,7 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 - **Presets** (`P`): save the default devices, every device's volume, mute, balance and port and every card's profile under a name; apply one from the TUI or the tray menu.
 - **Per-app memory**: an app's last volume, mute, balance and device are restored when it starts playing or recording again.
 - **Hotplug auto-switch**: newly plugged-in hardware (USB, Bluetooth, HDMI) becomes the default.
-- **Virtual devices** (`v`): combined output (all outputs at once), loopback (hear an input on an output), noise-suppressed microphone (WebRTC echo cancellation + noise suppression).
+- **Virtual devices** (`v`): combined output (all outputs at once), loopback (hear an input on an output), noise-suppressed microphone (WebRTC echo cancellation + noise suppression). They are kept across PipeWire restarts.
 - **PipeWire settings** (`o`): fix the sample rate (44.1–192 kHz) and buffer size / latency (quantum), applied immediately and kept across restarts.
 
 ## Requirements
@@ -103,7 +103,7 @@ Settings (`o`) are saved to `~/.config/audio-manager/config.ini`:
 
 Per-app memory is stored in the same file as `[app play:<app>]` / `[app rec:<app>]` groups. Presets live in `~/.config/audio-manager/presets.ini`; devices missing when a preset is applied are skipped and reported.
 
-Sample rate and buffer size are applied to the running PipeWire right away and saved to `~/.config/pipewire/pipewire.conf.d/50-audio-manager.conf` (`default.clock.rate`, `default.clock.allowed-rates`, `default.clock.quantum`), which PipeWire reads when it starts. Choosing *Auto* removes them; delete the file to undo everything. Virtual devices last until PipeWire restarts.
+Sample rate and buffer size are applied to the running PipeWire right away and saved to `~/.config/pipewire/pipewire.conf.d/50-audio-manager.conf` (`default.clock.rate`, `default.clock.allowed-rates`, `default.clock.quantum`), which PipeWire reads when it starts. Choosing *Auto* removes them; delete the file to undo everything. Virtual devices created here are saved as `pulse.cmd` entries in `~/.config/pipewire/pipewire-pulse.conf.d/50-audio-manager.conf`, which pipewire-pulse runs when it starts; removing one in the app removes its entry, and deleting the file forgets them all.
 
 Events shown in the log pane are also written to `~/.local/state/audio-manager/events.log` (rotated to `events.log.1` above 1 MiB).
 

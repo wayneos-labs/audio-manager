@@ -23,3 +23,9 @@ void pw_persist_load(int *rate, int *quantum);
 gboolean pw_persist_save(int rate, int quantum); /* FALSE on error (logged) or when the file was removed */
 const char *pw_persist_path_display(void);        /* with ~ for messages */
 
+/* Virtual devices kept across restarts: pulse.cmd load-module entries in
+ * ~/.config/pipewire/pipewire-pulse.conf.d/50-audio-manager.conf, which
+ * pipewire-pulse runs when it starts. module + args exactly as loaded. */
+gboolean pw_virtual_save(const char *module, const char *args);
+void pw_virtual_forget(const char *module, const char *args);
+gboolean pw_virtual_saved(const char *module, const char *args);

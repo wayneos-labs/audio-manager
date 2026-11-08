@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "app.h"
+#include "pw.h"
 #include <pulse/ext-stream-restore.h>
 #include <pulse/glib-mainloop.h>
 #include <string.h>
@@ -715,6 +716,7 @@ typedef enum { OP_PLAIN, OP_VOL, OP_MUTE } OpKind;
 
 typedef struct {
   char *what;     /* for the log */
+  char *module, *args; /* module loads to keep across restarts */
   OpKind kind;
   AuKind ekind;   /* entry with a pending local value (OP_VOL / OP_MUTE) */
   guint32 index;
@@ -733,6 +735,8 @@ static Op *op_new(const char *what, OpKind kind, const AuEntry *e) {
 
 static void op_free(Op *o) {
   g_free(o->what);
+  g_free(o->module);
+  g_free(o->args);
   g_free(o);
 }
 
@@ -959,15 +963,21 @@ static void load_cb(pa_context *c, uint32_t index, void *ud) {
   Op *o = ud;
   if (index == PA_INVALID_INDEX)
     app_log(LOG_ERR, "Creating %s failed: %s", o->what, pa_strerror(pa_context_errno(c)));
+  else if (o->module && pw_virtual_save(o->module, o->args))
+    app_log(LOG_OK, "Created %s (kept after restarts)", o->what);
   else
     app_log(LOG_OK, "Created %s", o->what);
   op_free(o);
 }
 
-gboolean au_load_module(const char *name, const char *args, const char *what) {
+gboolean au_load_module(const char *name, const char *args, const char *what, gboolean keep) {
   if (!ready)
     return FALSE;
   Op *u = op_new(what, OP_PLAIN, NULL);
+  if (keep) {
+    u->module = g_strdup(name);
+    u->args = g_strdup(args);
+  }
   return op(pa_context_load_module(ctx, name, args, load_cb, u), u);
 }
 

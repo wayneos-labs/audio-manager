@@ -139,3 +139,92 @@ gboolean pw_persist_save(int rate, int quantum) {
   return ok;
 }
 
+/* ---------- persistent virtual devices ---------- */
+
+static char *virtual_path(void) {
+  return g_build_filename(g_get_user_config_dir(), "pipewire", "pipewire-pulse.conf.d", PERSIST_FILE, NULL);
+}
+
+/* "module args" lines of our own file; we write one entry per line */
+static GPtrArray *virtual_load(void) {
+  GPtrArray *cmds = g_ptr_array_new_with_free_func(g_free);
+  g_autofree char *path = virtual_path();
+  g_autofree char *text = NULL;
+  if (!g_file_get_contents(path, &text, NULL, NULL))
+    return cmds;
+  g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+  for (char **l = lines; *l; l++) {
+    const char *p = strstr(*l, "args = \"");
+    if (!p)
+      continue;
+    GString *v = g_string_new(NULL);
+    for (p += strlen("args = \""); *p && *p != '"'; p++) {
+      if (*p == '\\' && p[1])
+        p++; /* JSON escape */
+      g_string_append_c(v, *p);
+    }
+    g_ptr_array_add(cmds, g_string_free(v, FALSE));
+  }
+  return cmds;
+}
+
+static gboolean virtual_store(GPtrArray *cmds) {
+  g_autofree char *path = virtual_path();
+  if (!cmds->len) {
+    if (g_unlink(path) != 0 && errno != ENOENT)
+      app_log(LOG_ERR, "Removing %s failed: %s", path, g_strerror(errno));
+    return TRUE;
+  }
+  GString *s = g_string_new("# Written by audio-manager (virtual devices: v).\n"
+                            "# Run by pipewire-pulse when it starts; remove a device in the app or delete this file.\n"
+                            "pulse.cmd = [\n");
+  for (guint i = 0; i < cmds->len; i++) {
+    g_string_append(s, "    { cmd = \"load-module\" args = \"");
+    for (const char *p = cmds->pdata[i]; *p; p++) {
+      if (*p == '"' || *p == '\\')
+        g_string_append_c(s, '\\');
+      g_string_append_c(s, *p);
+    }
+    g_string_append(s, "\" flags = [ nofail ] }\n");
+  }
+  g_string_append(s, "]\n");
+  g_autofree char *dir = g_path_get_dirname(path);
+  g_autoptr(GError) err = NULL;
+  gboolean ok = g_mkdir_with_parents(dir, 0755) == 0 && g_file_set_contents(path, s->str, -1, &err);
+  if (!ok)
+    app_log(LOG_ERR, "Saving %s failed: %s", path, err ? err->message : g_strerror(errno));
+  g_string_free(s, TRUE);
+  return ok;
+}
+
+static int virtual_find(GPtrArray *cmds, const char *cmd) {
+  for (guint i = 0; i < cmds->len; i++)
+    if (g_str_equal(cmds->pdata[i], cmd))
+      return i;
+  return -1;
+}
+
+gboolean pw_virtual_save(const char *module, const char *args) {
+  g_autoptr(GPtrArray) cmds = virtual_load();
+  g_autofree char *cmd = g_strconcat(module, " ", args, NULL);
+  if (virtual_find(cmds, cmd) >= 0)
+    return TRUE;
+  g_ptr_array_add(cmds, g_steal_pointer(&cmd));
+  return virtual_store(cmds);
+}
+
+void pw_virtual_forget(const char *module, const char *args) {
+  g_autoptr(GPtrArray) cmds = virtual_load();
+  g_autofree char *cmd = g_strconcat(module, " ", args, NULL);
+  int i = virtual_find(cmds, cmd);
+  if (i >= 0) {
+    g_ptr_array_remove_index(cmds, i);
+    virtual_store(cmds);
+  }
+}
+
+gboolean pw_virtual_saved(const char *module, const char *args) {
+  g_autoptr(GPtrArray) cmds = virtual_load();
+  g_autofree char *cmd = g_strconcat(module, " ", args, NULL);
+  return virtual_find(cmds, cmd) >= 0;
+}
