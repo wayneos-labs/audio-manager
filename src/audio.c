@@ -20,7 +20,11 @@ typedef struct {
   gboolean dead;   /* server ended the meter stream: recreate on the next sync */
   float level;     /* 0..1 linear peak, decaying */
   gint64 time;     /* last data, monotonic µs */
+  float hold;      /* peak-hold value and when it was set */
+  gint64 hold_time;
 } Meter;
+
+#define PEAK_HOLD_US (1500 * 1000)
 
 static GHashTable *meters[AU_NKINDS];
 static guint sync_id;
@@ -322,8 +326,13 @@ static void meter_read(pa_stream *s, size_t n, void *ud) {
   }
   if (n >= sizeof(float)) {
     float v = CLAMP(((const float *)data)[n / sizeof(float) - 1], 0.0f, 1.0f);
+    gint64 now = g_get_monotonic_time();
     m->level = MAX(v, m->level * 0.8f); /* fast attack, smooth fall */
-    m->time = g_get_monotonic_time();
+    m->time = now;
+    if (v >= m->hold || now - m->hold_time > PEAK_HOLD_US) {
+      m->hold = v;
+      m->hold_time = now;
+    }
   }
   pa_stream_drop(s);
 }
@@ -539,13 +548,24 @@ gboolean au_metering(void) {
   return ready && (g_hash_table_size(meters[AU_OUTPUT]) || g_hash_table_size(meters[AU_INPUT]));
 }
 
-float au_level(const AuEntry *e) {
+/* meter of an entry if it has fresh data; recording streams use their source's */
+static Meter *live_meter(const AuEntry *e) {
   AuKind k = e->kind == AU_RECORDING ? AU_INPUT : e->kind;
   guint32 idx = e->kind == AU_RECORDING ? e->device : e->index;
   Meter *m = k < AU_NKINDS ? g_hash_table_lookup(meters[k], GUINT_TO_POINTER(idx)) : NULL;
   if (!m || g_get_monotonic_time() - m->time > 250 * 1000)
-    return 0; /* no data: silent or suspended */
-  return m->level;
+    return NULL; /* no data: silent or suspended */
+  return m;
+}
+
+float au_level(const AuEntry *e) {
+  Meter *m = live_meter(e);
+  return m ? m->level : 0;
+}
+
+float au_peak(const AuEntry *e) {
+  Meter *m = live_meter(e);
+  return m ? m->hold : 0;
 }
 
 gboolean au_can_balance(const AuEntry *e) {

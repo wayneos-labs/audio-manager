@@ -199,13 +199,16 @@ static float level_frac(float v) {
   return v <= 0.001f ? 0 : CLAMP((20 * log10f(v) + 60) / 60, 0, 1);
 }
 
-/* horizontal level meter drawn like vol_bar(); green, yellow above -12 dB, red above -3 dB */
-static void meter(int y, int x, int w, float v) {
+/* horizontal level meter drawn like vol_bar(); green, yellow above -12 dB, red above -3 dB.
+ * The peak-hold cell stays lit in its zone color while the level falls back. */
+static void meter(int y, int x, int w, float v, float peak) {
   int full = (int)(level_frac(v) * w + 0.5f);
+  int hold = (int)(level_frac(peak) * w + 0.5f) - 1;
   for (int i = 0; i < w; i++) {
     float pos = (i + 1.0f) / w;
     uint32_t col = pos > 0.95f ? C_RED : pos > 0.8f ? C_YELLOW : C_GREEN;
-    put(y, x + i, 1, i < full ? col : C_BORDER, i < full ? "━" : "─");
+    gboolean lit = i < full || i == hold;
+    put(y, x + i, 1, lit ? col : C_BORDER, lit ? "━" : "─");
   }
 }
 
@@ -343,7 +346,7 @@ static void draw_row(int y, int x, int w, AuEntry *e, gboolean sel) {
     put(y, x + w - pw - 1, pw, C_SUB, p);
     return;
   }
-  meter(y, rx, METER_W, au_level(e));
+  meter(y, rx, METER_W, au_level(e), au_peak(e));
   rx += METER_W + 1;
   if (e->has_vol) {
     hit_slider(y, rx, VOL_W, HIT_VOL, (int)e->index, rx, 12); /* click/drag/wheel change the volume */
@@ -435,7 +438,7 @@ static void level_row(Cursor *c, AuEntry *e) {
     return;
   int vx = label(c, "Level");
   float v = au_level(e);
-  meter(c->y, vx, 20, v);
+  meter(c->y, vx, 20, v, au_peak(e));
   if (v > 0.001f)
     putf(c->y++, vx + 21, c->w - 35, C_SUB, "%.1f dB", 20 * log10f(v));
   else

@@ -8,7 +8,7 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 - **Volume & mute**: `+`/`-` in 5% steps up to 150%, `m` mutes, mouse wheel over a volume bar changes it. Per-channel volumes and dB are shown in the details.
 - **Balance** (`<`/`>`): shift left/right in 10% steps, center from the menu.
 - **Mouse sliders**: click or drag the volume bars (list and details) and the balance track (details) to set them.
-- **Live level meters** for every output, input and app (peak detection, -60…0 dB).
+- **Live level meters** for every output, input and app (peak detection, -60…0 dB, 1.5 s peak hold).
 - **Devices**: set the default output/input (`d`), move an app to another device (`d` on an app), switch ports such as speakers/headphones (`p`) and card profiles such as analog/HDMI/A2DP/HFP (`p` in Cards).
 - **Per-app memory**: an app's last volume, mute, balance and device are restored when it starts playing or recording again.
 - **Hotplug auto-switch**: newly plugged-in hardware (USB, Bluetooth, HDMI) becomes the default.

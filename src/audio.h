@@ -44,6 +44,7 @@ gboolean au_settled(void);             /* connected long enough that new devices
 gboolean au_card_is_new(guint32 card); /* card appeared within AU_SETTLE_US */
 gboolean au_metering(void);            /* meters running: keep redrawing */
 float au_level(const AuEntry *e);      /* live peak 0..1; recording streams show their source */
+float au_peak(const AuEntry *e);       /* highest level of the last 1.5 s (peak hold) */
 gboolean au_can_balance(const AuEntry *e);
 float au_balance(const AuEntry *e);    /* -1 left .. +1 right */
 const char *au_server(void);           /* e.g. "PulseAudio (on PipeWire 1.0.5)"; NULL while disconnected */
