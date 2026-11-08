@@ -10,7 +10,7 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 - **System sounds**: the first Playback entry sets the volume and mute of alert and notification sounds (the same setting as GNOME's "Alert sounds").
 - **Per-channel volume**: the details panel has a slider per channel (front left/right, surround, LFE, …); `c` picks one channel for `+`/`-`.
 - **Mouse sliders**: click or drag the volume bars (list and details) and the balance track (details) to set them.
-- **Live level meters** for every output, input and app (peak detection, -60…0 dB, `▪` marks the 1.5 s peak hold).
+- **Live level meters** for every output, input and app (peak detection, -60…0 dB, a white tip marks the 1.5 s peak hold).
 - **Devices**: set the default output/input (`d`), move an app to another device (`d` on an app; recording apps can also record from a monitor, i.e. what an output plays), switch ports such as speakers/headphones (`p`) and card profiles such as analog/HDMI/A2DP/HFP (`p` in Cards).
 - **Renaming** (`n`): give outputs, inputs and cards your own names ("Speakers" instead of "Built-in Audio Analog Stereo"); an empty name restores the device's own. ALSA and Bluetooth devices are renamed for GNOME and every other app too (WirePlumber rule; applied by restarting WirePlumber now or at next login).
 - **Equalizer** (`e`): a 10-band EQ (31 Hz–16 kHz, ±12 dB) as an "Equalizer" output that plays into the output you pick; presets (bass/treble boost, vocal, loudness, …), bands set by dragging or `[`/`]` + `+`/`-` while the Equalizer output is selected, and a look-ahead limiter (−1 dB ceiling) so boosts don't clip. Survives restarts.

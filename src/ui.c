@@ -219,15 +219,16 @@ static float level_frac(float v) {
 }
 
 /* horizontal level meter drawn like vol_bar(); green, yellow above -12 dB, red above -3 dB.
- * The peak-hold cell stays lit in its zone color while the level falls back. */
+ * The peak-hold cell is the same line in bright white: the tip of the bar
+ * while the level is at its peak, left behind when it falls back. */
 static void meter(int y, int x, int w, float v, float peak) {
   int full = (int)(level_frac(v) * w + 0.5f);
-  int hold = (int)(level_frac(peak) * w + 0.5f) - 1;
+  int hold = MAX((int)(level_frac(peak) * w + 0.5f), full) - 1; /* never inside the bar */
   for (int i = 0; i < w; i++) {
     float pos = (i + 1.0f) / w;
     uint32_t col = pos > 0.95f ? C_RED : pos > 0.8f ? C_YELLOW : C_GREEN;
-    if (i == hold && i >= full)
-      put(y, x + i, 1, col, "▪"); /* peak hold */
+    if (i == hold)
+      put(y, x + i, 1, C_TEXT, "━"); /* peak hold */
     else
       put(y, x + i, 1, i < full ? col : C_BORDER, i < full ? "━" : "─");
   }
