@@ -26,6 +26,11 @@
 static struct notcurses *nc;
 static struct ncplane *P;
 
+/* focused channel for per-channel volume, tied to the entry it was chosen on */
+static int ch_focus = -1;
+static AuKind ch_kind;
+static guint32 ch_index;
+
 static guint32 sel_id;   /* selected entry's index, follows it across list changes */
 static gboolean have_sel;
 static int sel_idx;
@@ -52,9 +57,10 @@ typedef struct {
 static GPtrArray *modals;
 
 /* Mouse: clickable regions are registered while drawing each frame. */
-/* HIT_VOL: volume bar of a list row; HIT_DVOL / HIT_DBAL: volume bar and
- * balance track in the details panel (act on the selected entry) */
-typedef enum { HIT_KEY, HIT_ROW, HIT_VOL, HIT_DVOL, HIT_DBAL, HIT_ITEM, HIT_MODAL } HitKind;
+/* HIT_VOL: volume bar of a list row; HIT_DVOL / HIT_DBAL / HIT_DCH: volume bar,
+ * balance track and per-channel bars in the details panel (act on the
+ * selected entry; HIT_DCH's value is the channel) */
+typedef enum { HIT_KEY, HIT_ROW, HIT_VOL, HIT_DVOL, HIT_DBAL, HIT_DCH, HIT_ITEM, HIT_MODAL } HitKind;
 
 typedef struct {
   int y, x, h, w;
@@ -284,6 +290,28 @@ void ui_move(int delta) {
   app_dirty();
 }
 
+int ui_channel_focus(void) {
+  AuEntry *e = ui_selected();
+  if (ch_focus < 0 || !e || e->kind != ch_kind || e->index != ch_index || ch_focus >= e->vol.channels)
+    return -1;
+  return ch_focus;
+}
+
+void ui_set_channel_focus(const AuEntry *e, int ch) {
+  ch_focus = ch;
+  ch_kind = e->kind;
+  ch_index = e->index;
+  app_dirty();
+}
+
+void ui_cycle_channel(void) {
+  AuEntry *e = ui_selected();
+  if (!e || !e->has_vol || e->vol.channels < 2)
+    return;
+  int f = ui_channel_focus() + 1; /* -1 (all) → 0 → … → last → all */
+  ui_set_channel_focus(e, f >= e->vol.channels ? -1 : f);
+}
+
 void ui_set_view(int v) {
   int n = G_N_ELEMENTS(view_names);
   v = (v % n + n) % n;
@@ -482,13 +510,18 @@ static void volume_rows(Cursor *c, AuEntry *e) {
   }
   kv(c, "Mute", e->mute ? C_RED : C_DIM, e->mute ? "✖ muted" : "– no");
   balance_row(c, e);
-  if (e->vol.channels > 1) {
-    GString *s = g_string_new(NULL);
-    for (int i = 0; i < e->vol.channels; i++)
-      g_string_append_printf(s, "%s%s %u%%", i ? " · " : "", pa_channel_position_to_pretty_string(e->map.map[i]),
-                             (unsigned)(((guint64)e->vol.values[i] * 100 + PA_VOLUME_NORM / 2) / PA_VOLUME_NORM));
-    g_autofree char *ch = g_string_free(s, FALSE);
-    kv(c, "Channels", C_TEXT, ch);
+  if (e->vol.channels < 2)
+    return;
+  section(c, "Channels");
+  int focus = ui_channel_focus();
+  for (int i = 0; i < e->vol.channels && row_ok(c); i++) {
+    gboolean f = i == focus;
+    put(c->y, c->x, 1, C_BLUE, f ? "›" : " ");
+    put(c->y, c->x + 1, 12, f ? C_TEXT : C_SUB, pa_channel_position_to_pretty_string(e->map.map[i]));
+    int vx = c->x + 14, pct = au_channel_percent(e, i);
+    hit_slider(c->y, vx, 20, HIT_DCH, i, vx, 20);
+    vol_bar(c->y, vx, 20, pct, e->mute);
+    putf(c->y++, vx + 21, c->w - 35, f ? C_TEXT : C_SUB, "%d%%", pct);
   }
 }
 
@@ -610,6 +643,7 @@ static void draw_footer(int y, int cols) {
     {{"<", "left", '<'},             {">", "right", '>'}},
     {{"d", "default/move", 'd'},     {"p", "port/profile", 'p'}},
     {{"↑↓", "select", 0},            {"⇥", "view", NCKEY_TAB}},
+    {{"c", "channel", 'c'},          {NULL, NULL, 0}},
     {{"v", "virtual", 'v'},          {"/", "search", '/'}},
     {{"o", "settings", 'o'},         {NULL, NULL, 0}},
     {{"?", "help", '?'},             {"q", "quit", 'q'}},
@@ -892,7 +926,8 @@ static void slide_to(int x) {
   } else {
     /* cell i covers up to (i+1)/w of 100%; left of the bar is silence */
     int pct = x < h->bar_x ? 0 : MIN(x - h->bar_x + 1, h->bar_w) * 100 / h->bar_w;
-    ok = au_set_volume(e, (pct + 2) / 5 * 5);
+    pct = (pct + 2) / 5 * 5;
+    ok = h->kind == HIT_DCH ? au_set_channel(e, h->value, pct) : au_set_volume(e, pct);
   }
   if (ok)
     smart_remember(e, NULL);
@@ -944,6 +979,12 @@ uint32_t ui_mouse(const ncinput *ni) {
       return select_entry(h->value) ? (delta < 0 ? '+' : '-') : 0;
     if (!m && h && h->kind == HIT_DVOL)
       return delta < 0 ? '+' : '-';
+    if (!m && h && h->kind == HIT_DCH) {
+      AuEntry *e = ui_selected();
+      if (e)
+        ui_set_channel_focus(e, h->value); /* the wheel steps this channel */
+      return e ? (delta < 0 ? '+' : '-') : 0;
+    }
     if (!m && h && h->kind == HIT_DBAL)
       return delta < 0 ? '>' : '<';
     if (!m)
@@ -976,7 +1017,7 @@ uint32_t ui_mouse(const ncinput *ni) {
     if (right)
       return ' '; /* entry menu */
   }
-  if (left && (h->kind == HIT_VOL || h->kind == HIT_DVOL || h->kind == HIT_DBAL) &&
+  if (left && (h->kind == HIT_VOL || h->kind == HIT_DVOL || h->kind == HIT_DBAL || h->kind == HIT_DCH) &&
       mouse_x >= h->bar_x && mouse_x < h->bar_x + h->bar_w) {
     AuEntry *e = ui_selected();
     if (e) {

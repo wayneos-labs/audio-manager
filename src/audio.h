@@ -63,6 +63,8 @@ const char *au_option_desc(const AuEntry *e, const char *name);
 gboolean au_set_volume(AuEntry *e, int percent); /* clamped to 0..AU_MAX_PERCENT, keeps balance */
 gboolean au_step_volume(AuEntry *e, int delta);  /* ±delta %, snapped to multiples of |delta| */
 gboolean au_set_mute(AuEntry *e, gboolean mute);
+gboolean au_set_channel(AuEntry *e, int ch, int percent); /* one channel only */
+int au_channel_percent(const AuEntry *e, int ch);
 gboolean au_set_balance(AuEntry *e, float balance);
 gboolean au_set_default(AuEntry *e);              /* outputs / inputs */
 gboolean au_move(AuEntry *e, guint32 device);     /* streams: to sink / source index */

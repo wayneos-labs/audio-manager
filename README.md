@@ -7,6 +7,7 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 - **Five views** (`Tab`, `Shift+Tab`, `1`–`5` or click a header tab): Playback (apps), Recording (apps), Outputs, Inputs, Cards. Lists update live; the default device is marked `●` and sorted first.
 - **Volume & mute**: `+`/`-` in 5% steps up to 150%, `m` mutes, mouse wheel over a volume bar changes it. Per-channel volumes and dB are shown in the details.
 - **Balance** (`<`/`>`): shift left/right in 10% steps, center from the menu.
+- **Per-channel volume**: the details panel has a slider per channel (front left/right, surround, LFE, …); `c` picks one channel for `+`/`-`.
 - **Mouse sliders**: click or drag the volume bars (list and details) and the balance track (details) to set them.
 - **Live level meters** for every output, input and app (peak detection, -60…0 dB, 1.5 s peak hold).
 - **Devices**: set the default output/input (`d`), move an app to another device (`d` on an app), switch ports such as speakers/headphones (`p`) and card profiles such as analog/HDMI/A2DP/HFP (`p` in Cards).
@@ -51,6 +52,7 @@ Use a terminal of at least 72×20 with UTF-8 and true color for the intended loo
 | `+`/`=`/`→` / `-`/`←` | Volume up / down |
 | `m` | Mute / unmute |
 | `<`/`,` / `>`/`.` | Balance left / right |
+| `c` | Pick one channel for `+`/`-` (cycles, then back to all) |
 | `d` | Set as default (outputs/inputs) · move to another device (apps) |
 | `p` | Port (outputs/inputs) · profile (cards) |
 | `v` | Virtual devices |

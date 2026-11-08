@@ -351,7 +351,16 @@ static void virtual_show(GPtrArray *mods, gpointer ud) {
 #define BAL_STEP 0.1f
 
 static void step_volume(AuEntry *e, int dir) {
-  if (au_step_volume(e, dir * VOL_STEP))
+  int ch = ui_channel_focus();
+  gboolean ok;
+  if (ch >= 0) { /* one channel; same 5% grid as the whole volume */
+    int cur = au_channel_percent(e, ch);
+    ok = au_set_channel(e, ch, dir > 0 ? (cur / VOL_STEP + 1) * VOL_STEP
+                                       : ((cur + VOL_STEP - 1) / VOL_STEP - 1) * VOL_STEP);
+  } else {
+    ok = au_step_volume(e, dir * VOL_STEP);
+  }
+  if (ok)
     smart_remember(e, NULL);
 }
 
@@ -661,6 +670,7 @@ static void show_help(void) {
           "+/→  louder    -/←  quieter    m  mute    (5% steps, up to 150%)\n"
           "⏎/␣  menu      d  default output/input · move app to another device\n"
           "p  port (outputs/inputs) · profile (cards)     </>  balance left/right\n"
+          "c  pick one channel for +/- (cycles; details show › on it), again = all\n"
           "1-5  jump to a view    Shift+⇥  previous view\n"
           "v  virtual devices: combined output, loopback, noise-suppressed mic\n"
           "Apps get their last volume, mute, balance and device back (settings: o)\n"
@@ -706,6 +716,7 @@ static void handle_key(const ncinput *ni) {
   case '+': case '=': case NCKEY_RIGHT: step_volume(e, 1); break;
   case '-': case NCKEY_LEFT: step_volume(e, -1); break;
   case 'm': toggle_mute(e); break;
+  case 'c': ui_cycle_channel(); break;
   case '<': case ',': step_balance(e, -1); break;
   case '>': case '.': step_balance(e, 1); break;
   case 'd': device_action(e); break;

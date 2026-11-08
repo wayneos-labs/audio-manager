@@ -14,6 +14,10 @@ void ui_render(void);
 gboolean ui_animating(void);
 
 AuEntry *ui_selected(void);
+/* per-channel volume: focused channel of the selected entry, -1 = all channels */
+int ui_channel_focus(void);
+void ui_set_channel_focus(const AuEntry *e, int ch);
+void ui_cycle_channel(void);
 void ui_move(int delta);
 void ui_cycle_view(int dir);  /* +1 next, -1 previous */
 void ui_set_view(int v);      /* 0..4: Playback, Recording, Outputs, Inputs, Cards */

@@ -722,6 +722,20 @@ gboolean au_set_volume(AuEntry *e, int pct) {
   return apply_volume(e, v);
 }
 
+gboolean au_set_channel(AuEntry *e, int ch, int pct) {
+  if (!ready || !e->has_vol || ch < 0 || ch >= e->vol.channels)
+    return FALSE;
+  pa_cvolume v = e->vol;
+  v.values[ch] = (pa_volume_t)((guint64)CLAMP(pct, 0, AU_MAX_PERCENT) * PA_VOLUME_NORM / 100);
+  return apply_volume(e, v);
+}
+
+int au_channel_percent(const AuEntry *e, int ch) {
+  if (ch < 0 || ch >= e->vol.channels)
+    return 0;
+  return (int)(((guint64)e->vol.values[ch] * 100 + PA_VOLUME_NORM / 2) / PA_VOLUME_NORM);
+}
+
 gboolean au_set_balance(AuEntry *e, float balance) {
   if (!ready || !au_can_balance(e))
     return FALSE;
