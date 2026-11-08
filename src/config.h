@@ -31,3 +31,6 @@ const AppMem *config_app(const char *key);
 /* stores and saves shortly after (key repeat would otherwise write per step) */
 void config_app_set(const char *key, int percent, gboolean mute, float balance, const char *device);
 void config_flush(void); /* writes a pending save now */
+/* device/card display names chosen by the user ([aliases]) */
+const char *config_alias(const char *name);
+gboolean config_set_alias(const char *name, const char *alias); /* NULL/"" removes; FALSE if name unusable */

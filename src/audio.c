@@ -13,6 +13,7 @@ static gboolean ready, retry_logged;
 static gint64 ready_time; /* when the current connection became ready */
 static guint retry_id;
 static AuNewFn new_fn;
+static AuAliasFn alias_fn;
 
 /* Peak meters: one PEAK_DETECT record stream per output, input and playback
  * stream (pavucontrol's technique), keyed by entry index per kind. */
@@ -49,6 +50,7 @@ static void opt_free(AuOption *o) {
 static void entry_free(AuEntry *e) {
   g_free(e->name);
   g_free(e->label);
+  g_free(e->desc);
   g_free(e->binary);
   g_free(e->pid);
   g_free(e->driver);
@@ -67,6 +69,29 @@ static AuEntry *entry_new(AuKind k, guint32 index) {
   e->monitor_src = PA_INVALID_INDEX;
   e->options = g_ptr_array_new_with_free_func((GDestroyNotify)opt_free);
   return e;
+}
+
+/* devices and cards: own description, shown under the user's alias if set
+ * (name must be set first) */
+static void set_label(AuEntry *e, const char *desc) {
+  const char *alias = alias_fn && !e->monitor ? alias_fn(e->name) : NULL;
+  g_free(e->desc);
+  g_free(e->label);
+  e->desc = g_strdup(desc);
+  e->label = g_strdup(alias ? alias : desc);
+}
+
+void au_set_alias_fn(AuAliasFn fn) { alias_fn = fn; }
+
+void au_relabel(void) {
+  for (int k = AU_OUTPUT; k <= AU_CARD; k++)
+    for (guint i = 0; i < lists[k]->len; i++) {
+      AuEntry *e = lists[k]->pdata[i];
+      g_autofree char *desc = g_strdup(e->desc);
+      if (desc)
+        set_label(e, desc);
+    }
+  app_dirty();
 }
 
 static void opt_add(AuEntry *e, const char *name, const char *desc, gboolean available) {
@@ -154,7 +179,7 @@ static void sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *ud) {
     return;
   AuEntry *e = entry_new(AU_OUTPUT, i->index);
   e->name = g_strdup(i->name);
-  e->label = g_strdup(i->description ? i->description : i->name);
+  set_label(e, i->description ? i->description : i->name);
   e->driver = g_strdup(i->driver);
   e->vol = i->volume;
   e->map = i->channel_map;
@@ -172,14 +197,14 @@ static void source_cb(pa_context *c, const pa_source_info *i, int eol, void *ud)
     return;
   AuEntry *e = entry_new(AU_INPUT, i->index);
   e->name = g_strdup(i->name);
-  e->label = g_strdup(i->description ? i->description : i->name);
+  e->monitor = i->monitor_of_sink != PA_INVALID_INDEX; /* monitors have no alias */
+  set_label(e, i->description ? i->description : i->name);
   e->driver = g_strdup(i->driver);
   e->vol = i->volume;
   e->map = i->channel_map;
   e->has_vol = TRUE;
   e->mute = i->mute;
   e->device = i->card;
-  e->monitor = i->monitor_of_sink != PA_INVALID_INDEX;
   ADD_PORTS(e, i);
   entry_put(e, GPOINTER_TO_INT(ud));
 }
@@ -242,7 +267,7 @@ static void card_cb(pa_context *c, const pa_card_info *i, int eol, void *ud) {
   e->bluez = g_strcmp0(prop(i->proplist, "device.api"), "bluez5") == 0;
   const char *desc = prop(i->proplist, PA_PROP_DEVICE_DESCRIPTION);
   e->name = g_strdup(i->name);
-  e->label = g_strdup(desc ? desc : i->name);
+  set_label(e, desc ? desc : i->name);
   e->driver = g_strdup(i->driver);
   for (uint32_t n = 0; n < i->n_profiles; n++)
     opt_add(e, i->profiles2[n]->name, i->profiles2[n]->description, i->profiles2[n]->available);

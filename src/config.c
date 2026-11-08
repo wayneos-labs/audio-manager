@@ -2,7 +2,8 @@
 #include "app.h"
 
 Config cfg;
-static GHashTable *apps; /* key → AppMem */
+static GHashTable *apps;    /* key → AppMem */
+static GHashTable *aliases; /* device/card name → alias */
 static guint save_id;
 
 const ConfigOpt config_opts[] = {
@@ -34,6 +35,17 @@ void config_load(void) {
 
   if (!apps)
     apps = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)mem_free);
+  if (!aliases)
+    aliases = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  g_hash_table_remove_all(aliases); /* reloads must drop removed ones */
+  g_auto(GStrv) akeys = have ? g_key_file_get_keys(kf, "aliases", NULL, NULL) : NULL;
+  for (char **k = akeys; k && *k; k++) {
+    char *v = g_key_file_get_string(kf, "aliases", *k, NULL);
+    if (v && *v)
+      g_hash_table_replace(aliases, g_strdup(*k), v);
+    else
+      g_free(v);
+  }
   g_auto(GStrv) groups = have ? g_key_file_get_groups(kf, NULL) : NULL;
   for (char **g = groups; g && *g; g++) {
     if (!g_str_has_prefix(*g, "app ") || !g_key_file_has_key(kf, *g, "volume", NULL))
@@ -57,6 +69,10 @@ void config_save(void) {
 
   GHashTableIter it;
   gpointer key, val;
+  g_hash_table_iter_init(&it, aliases);
+  while (g_hash_table_iter_next(&it, &key, &val))
+    g_key_file_set_string(kf, "aliases", key, val);
+
   g_hash_table_iter_init(&it, apps);
   while (g_hash_table_iter_next(&it, &key, &val)) {
     AppMem *m = val;
@@ -102,4 +118,20 @@ void config_flush(void) {
     g_source_remove(save_id);
     save_later(NULL);
   }
+}
+
+const char *config_alias(const char *name) {
+  return name && aliases ? g_hash_table_lookup(aliases, name) : NULL;
+}
+
+gboolean config_set_alias(const char *name, const char *alias) {
+  for (const char *p = name; p && *p; p++)
+    if (*p == '=' || *p == '[' || *p == ']' || (guchar)*p < 0x20)
+      return FALSE; /* not usable as an ini key */
+  if (alias && *alias)
+    g_hash_table_replace(aliases, g_strdup(name), g_strdup(alias));
+  else
+    g_hash_table_remove(aliases, name);
+  config_save();
+  return TRUE;
 }

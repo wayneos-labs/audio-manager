@@ -473,6 +473,36 @@ static void device_action(AuEntry *e) {
     set_default(e);
 }
 
+/* ---------- rename (alias) ---------- */
+
+static void rename_cb(const char *text, gpointer ud) {
+  MenuCtx *c = ud;
+  AuEntry *e = ctx_entry(c);
+  if (!text || !e)
+    return;
+  g_autofree char *alias = g_strstrip(g_strdup(text));
+  /* typing the device's own name back is the same as resetting */
+  const char *set = *alias && g_strcmp0(alias, e->desc) != 0 ? alias : NULL;
+  if (!config_set_alias(e->name, set)) {
+    app_log(LOG_WARN, "%s can't be renamed (unusual device name)", e->label);
+    return;
+  }
+  g_autofree char *old = g_strdup(e->label);
+  au_relabel();
+  if (set)
+    app_log(LOG_OK, "%s → %s", old, set);
+  else
+    app_log(LOG_OK, "%s: back to its own name (%s)", old, e->desc);
+}
+
+static void rename_entry(AuEntry *e) {
+  if (e->kind < AU_OUTPUT || e->monitor || !e->desc)
+    return; /* devices and cards only */
+  g_autofree char *text = g_strdup_printf("New name (empty = the device's own name: %s):", e->desc);
+  MenuCtx *c = ctx_new(e);
+  ui_prompt("Rename", text, e->label, FALSE, NULL, rename_cb, c, (GDestroyNotify)ctx_free);
+}
+
 /* ---------- entry menu ---------- */
 
 /* ---------- Bluetooth codec ---------- */
@@ -509,7 +539,7 @@ static void codec_menu(AuEntry *card) {
   au_codecs_fetch(card, codec_show, GUINT_TO_POINTER(card->index));
 }
 
-enum { A_DEFAULT, A_MOVE, A_OPTION, A_MUTE, A_RESET, A_CENTER, A_CODEC };
+enum { A_DEFAULT, A_MOVE, A_OPTION, A_MUTE, A_RESET, A_CENTER, A_CODEC, A_RENAME };
 
 static void entry_menu_cb(int idx, gpointer ud) {
   MenuCtx *c = ud;
@@ -521,6 +551,7 @@ static void entry_menu_cb(int idx, gpointer ud) {
   case A_MOVE: move_menu(e); break;
   case A_OPTION: option_menu(e); break;
   case A_CODEC: codec_menu(e); break;
+  case A_RENAME: rename_entry(e); break;
   case A_MUTE: toggle_mute(e); break;
   case A_RESET:
     if (au_set_volume(e, 100))
@@ -545,6 +576,8 @@ static void entry_menu(AuEntry *e) {
     ctx_add(c, l, A_OPTION, NULL, e->kind == AU_CARD ? "Profile…" : "Port…");
   if (e->kind == AU_CARD && e->bluez)
     ctx_add(c, l, A_CODEC, NULL, "Bluetooth codec…");
+  if (e->kind >= AU_OUTPUT && !e->monitor && e->desc)
+    ctx_add(c, l, A_RENAME, NULL, "Rename…");
   if (e->has_vol) {
     ctx_add(c, l, A_MUTE, NULL, e->mute ? "Unmute" : "Mute");
     ctx_add(c, l, A_RESET, NULL, "Volume 100%%");
@@ -771,6 +804,7 @@ static void show_help(void) {
           "1-5  jump to a view    Shift+⇥  previous view\n"
           "v  virtual devices: combined output, loopback, noise-suppressed mic\n"
           "P  presets: save / apply defaults, volumes, ports and card profiles\n"
+          "n  rename an output, input or card (empty name = its own name again)\n"
           "Apps get their last volume, mute, balance and device back (settings: o)\n"
           "↑↓/jk  select        PgUp/PgDn  page       g/G  first/last\n"
           "⇥  next view (playback · recording · outputs · inputs · cards)\n"
@@ -816,6 +850,7 @@ static void handle_key(const ncinput *ni) {
   case '-': case NCKEY_LEFT: step_volume(e, -1); break;
   case 'm': toggle_mute(e); break;
   case 'c': ui_cycle_channel(); break;
+  case 'n': rename_entry(e); break;
   case '<': case ',': step_balance(e, -1); break;
   case '>': case '.': step_balance(e, 1); break;
   case 'd': device_action(e); break;
@@ -913,6 +948,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   app_log(LOG_INFO, "Audio Manager started · press ? for help");
+  au_set_alias_fn(config_alias);
   au_init(smart_new_entry);
   /* tells a running tray to pause its automation while we are open */
   guint ui_name = g_bus_own_name(G_BUS_TYPE_SESSION, APP_UI_NAME, G_BUS_NAME_OWNER_FLAGS_NONE,

@@ -12,6 +12,7 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 - **Mouse sliders**: click or drag the volume bars (list and details) and the balance track (details) to set them.
 - **Live level meters** for every output, input and app (peak detection, -60…0 dB, `▪` marks the 1.5 s peak hold).
 - **Devices**: set the default output/input (`d`), move an app to another device (`d` on an app; recording apps can also record from a monitor, i.e. what an output plays), switch ports such as speakers/headphones (`p`) and card profiles such as analog/HDMI/A2DP/HFP (`p` in Cards).
+- **Renaming** (`n`): give outputs, inputs and cards your own names ("Speakers" instead of "Built-in Audio Analog Stereo"); an empty name restores the device's own. The details keep showing the original.
 - **Bluetooth codecs**: pick SBC, AAC, LDAC, aptX, … for a Bluetooth card (`Enter` in Cards → *Bluetooth codec…*); the details show the active one.
 - **Presets** (`P`): save the default devices, every device's volume, mute, balance and port and every card's profile under a name; apply one from the TUI or the tray menu.
 - **Per-app memory**: an app's last volume, mute, balance and device are restored when it starts playing or recording again.
@@ -58,6 +59,7 @@ Use a terminal of at least 72×20 with UTF-8 and true color for the intended loo
 | `c` | Pick one channel for `+`/`-` (cycles, then back to all) |
 | `d` | Set as default (outputs/inputs) · move to another device (apps) |
 | `p` | Port (outputs/inputs) · profile (cards) |
+| `n` | Rename an output, input or card |
 | `v` | Virtual devices |
 | `P` | Presets: apply, save current, delete |
 | `o` | Settings, sample rate, buffer size |
@@ -101,7 +103,7 @@ Settings (`o`) are saved to `~/.config/audio-manager/config.ini`:
 | Switch to newly plugged-in devices | on |
 | Remember volume and device per app | on |
 
-Per-app memory is stored in the same file as `[app play:<app>]` / `[app rec:<app>]` groups. Presets live in `~/.config/audio-manager/presets.ini`; devices missing when a preset is applied are skipped and reported.
+Device names you chose are stored in the same file under `[aliases]`; they apply to this app (TUI and tray) only. Per-app memory is stored in the same file as `[app play:<app>]` / `[app rec:<app>]` groups. Presets live in `~/.config/audio-manager/presets.ini`; devices missing when a preset is applied are skipped and reported.
 
 Sample rate and buffer size are applied to the running PipeWire right away and saved to `~/.config/pipewire/pipewire.conf.d/50-audio-manager.conf` (`default.clock.rate`, `default.clock.allowed-rates`, `default.clock.quantum`), which PipeWire reads when it starts. Choosing *Auto* removes them; delete the file to undo everything. Virtual devices created here are saved as `pulse.cmd` entries in `~/.config/pipewire/pipewire-pulse.conf.d/50-audio-manager.conf`, which pipewire-pulse runs when it starts; removing one in the app removes its entry, and deleting the file forgets them all.
 

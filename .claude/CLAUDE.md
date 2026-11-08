@@ -34,6 +34,7 @@ cmake -B build && cmake --build build
 ## Notes
 - Reference project: `../bluetooth-manager` (read its `.claude/CLAUDE.md`, `src/`, README first).
 - Config: `~/.config/audio-manager/config.ini` · log: `~/.local/state/audio-manager/events.log`
+- Aliases: `[aliases]` in config.ini, applied in audio.c `set_label()` (e->desc keeps the device's own name); `au_relabel()` after changes.
 - Per-app memory: `[app play:<app id>]` groups in config.ini; WirePlumber also restores stream volumes on its own.
 - Meters: PEAK_DETECT record streams (own source-outputs hidden). On PipeWire a sink's `monitor_source` = sink index. Null-sink monitors deliver no data here — test meters on real devices.
 - notcurses 3.0.7: lone Esc arrives as Alt+next key (see bluetooth-manager `main.c`).

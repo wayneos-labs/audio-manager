@@ -18,7 +18,8 @@ typedef struct {
   AuKind kind;
   guint32 index;
   char *name;     /* sink/source/card name; stream: media name */
-  char *label;    /* device description or application name */
+  char *label;    /* shown name: alias, device description or application name */
+  char *desc;     /* devices and cards: their own description (label without alias) */
   char *binary;   /* streams: process binary */
   char *pid;
   char *driver;
@@ -42,6 +43,9 @@ typedef struct {
 typedef void (*AuNewFn)(AuEntry *e); /* an entry appeared after the initial load (hotplug, new stream) */
 
 void au_init(AuNewFn on_new);
+typedef const char *(*AuAliasFn)(const char *name); /* device/card name → alias or NULL */
+void au_set_alias_fn(AuAliasFn fn); /* before au_init */
+void au_relabel(void);              /* aliases changed */
 void au_stop(void);
 gboolean au_ready(void);
 gboolean au_settled(void);             /* connected long enough that new devices are real hotplug */

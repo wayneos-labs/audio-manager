@@ -274,7 +274,8 @@ static void ui_vanished(GDBusConnection *c, const char *name, gpointer ud) {
   if (!ui_open)
     return;
   ui_open = FALSE;
-  config_load(); /* pick up settings and per-app memory the terminal UI saved */
+  config_load(); /* pick up settings, per-app memory and aliases the terminal UI saved */
+  au_relabel();
   smart_set_paused(FALSE);
   app_log(LOG_INFO, "Terminal UI closed — background automation resumed");
 }
@@ -295,6 +296,7 @@ static void on_acquired(GDBusConnection *c, const char *name, gpointer ud) {
   log_open("tray");
   config_load();
   app_on_dirty(schedule_update);
+  au_set_alias_fn(config_alias);
   au_init(smart_new_entry);
   au_set_metering(FALSE);
   g_bus_watch_name(G_BUS_TYPE_SESSION, APP_UI_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE, ui_appeared, ui_vanished,

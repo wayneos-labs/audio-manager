@@ -582,6 +582,8 @@ static void draw_details(int y, int x, int h, int w) {
       kv(&c, "Binary", C_TEXT, p);
     }
   } else if (e->kind != AU_CARD) {
+    if (e->desc && g_strcmp0(e->desc, e->label) != 0)
+      kv(&c, "Device", C_SUB, e->desc); /* own name under the alias */
     kv(&c, "Name", C_SUB, e->name);
     kv(&c, "Default", au_is_default(e) ? C_GREEN : C_DIM, au_is_default(e) ? "● default" : "○ no");
     AuEntry *card = au_find(AU_CARD, e->device);
@@ -591,6 +593,8 @@ static void draw_details(int y, int x, int h, int w) {
     volume_rows(&c, e);
     options_rows(&c, e, "Ports");
   } else {
+    if (e->desc && g_strcmp0(e->desc, e->label) != 0)
+      kv(&c, "Device", C_SUB, e->desc);
     kv(&c, "Name", C_SUB, e->name);
     kv(&c, "Profile", C_TEXT, au_option_desc(e, e->active));
     if (e->bluez)
@@ -665,7 +669,7 @@ static void draw_footer(int y, int cols) {
     {{"↑↓", "select", 0},            {"⇥", "view", NCKEY_TAB}},
     {{"c", "channel", 'c'},          {"P", "presets", 'P'}},
     {{"v", "virtual", 'v'},          {"/", "search", '/'}},
-    {{"o", "settings", 'o'},         {NULL, NULL, 0}},
+    {{"o", "settings", 'o'},         {"n", "rename", 'n'}},
     {{"?", "help", '?'},             {"q", "quit", 'q'}},
   };
   enum { NCOLS = G_N_ELEMENTS(keys) };
