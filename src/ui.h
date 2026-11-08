@@ -9,13 +9,14 @@ typedef void (*PromptCb)(const char *text, gpointer ud); /* NULL: cancelled */
 gboolean ui_init(void);
 void ui_stop(void);
 int ui_input_fd(void);
-gboolean ui_next_input(ncinput *ni);
+int ui_next_input(ncinput *ni); /* 1 = event, 0 = none, -1 = error */
 void ui_render(void);
 gboolean ui_animating(void);
 
 AuEntry *ui_selected(void);
 void ui_move(int delta);
-void ui_cycle_view(void);
+void ui_cycle_view(int dir);  /* +1 next, -1 previous */
+void ui_set_view(int v);      /* 0..4: Playback, Recording, Outputs, Inputs, Cards */
 void ui_set_search(const char *s);
 
 /* Mouse event: updates hover/selection; returns a key to dispatch or 0. */

@@ -165,19 +165,23 @@ export default class AudioManagerExtension extends Extension {
 
     _show() {
         this._hide();
+        // the proxy arrives asynchronously: if the tray vanished, reappeared or
+        // the extension was disabled meanwhile, this callback is stale
+        const generation = this._generation;
         new TrayProxy(Gio.DBus.session, BUS_NAME, OBJECT_PATH, (proxy, error) => {
             if (error) {
                 logError(error);
                 return;
             }
-            if (!this._watchId)
-                return; // disabled meanwhile
+            if (!this._watchId || generation !== this._generation)
+                return;
             this._indicator = new Indicator(proxy);
             Main.panel.addToStatusArea(this.uuid, this._indicator);
         });
     }
 
     _hide() {
+        this._generation = (this._generation ?? 0) + 1;
         this._indicator?.destroy();
         this._indicator = null;
     }

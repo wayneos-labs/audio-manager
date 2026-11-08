@@ -70,6 +70,7 @@ static Hit last_hover;
 static gboolean have_hover;
 static gboolean button_down;
 static gboolean sliding; /* left button held on a slider */
+static gint64 last_button; /* monotonic time of the last button event */
 static Hit slide_hit;
 static AuKind slide_kind; /* entry being changed: the list may reorder meanwhile */
 static guint32 slide_index;
@@ -280,11 +281,29 @@ void ui_move(int delta) {
   app_dirty();
 }
 
-void ui_cycle_view(void) {
-  view = (view + 1) % G_N_ELEMENTS(view_names);
-  have_sel = FALSE;
-  sel_idx = scroll = 0;
+void ui_set_view(int v) {
+  int n = G_N_ELEMENTS(view_names);
+  v = (v % n + n) % n;
+  if (v != view) {
+    view = v;
+    have_sel = FALSE;
+    sel_idx = scroll = 0;
+  }
   app_dirty();
+}
+
+void ui_cycle_view(int dir) { ui_set_view(view + dir); }
+
+/* selects the entry with this index in the current view; FALSE if it is gone */
+static gboolean select_entry(int index) {
+  g_autoptr(GPtrArray) list = visible();
+  for (guint i = 0; i < list->len; i++)
+    if ((int)((AuEntry *)list->pdata[i])->index == index) {
+      select_idx(list, i);
+      app_dirty();
+      return TRUE;
+    }
+  return FALSE;
 }
 
 void ui_set_search(const char *s) {
@@ -296,8 +315,10 @@ void ui_set_search(const char *s) {
 #define VOL_W 18   /* bar + percentage column */
 #define METER_W 10 /* level meter left of it */
 
-static void draw_row(int y, int x, int w, AuEntry *e, int idx, gboolean sel) {
-  hit_add(y, x, 1, w, HIT_ROW, idx);
+/* row hits carry the entry index, not the list position: the list can change
+ * between drawing and the click */
+static void draw_row(int y, int x, int w, AuEntry *e, gboolean sel) {
+  hit_add(y, x, 1, w, HIT_ROW, (int)e->index);
   uint32_t back = sel ? C_SEL : hovered(y, x, 1, w) ? C_HOVER : C_BG;
   fill(y, x, 1, w, back);
   bg(back);
@@ -325,7 +346,7 @@ static void draw_row(int y, int x, int w, AuEntry *e, int idx, gboolean sel) {
   meter(y, rx, METER_W, au_level(e));
   rx += METER_W + 1;
   if (e->has_vol) {
-    hit_slider(y, rx, VOL_W, HIT_VOL, idx, rx, 12); /* click/drag/wheel change the volume */
+    hit_slider(y, rx, VOL_W, HIT_VOL, (int)e->index, rx, 12); /* click/drag/wheel change the volume */
     vol_bar(y, rx, 12, au_percent(e), e->mute);
     if (e->mute)
       put(y, rx + 13, 5, C_RED, "mute");
@@ -372,7 +393,7 @@ static void draw_list(int y, int x, int h, int w) {
     scroll = sel - inner + 1;
   scroll = CLAMP(scroll, 0, MAX(0, n - inner));
   for (int i = 0; i < inner && scroll + i < n; i++)
-    draw_row(y + 2 + i, x + 1, w - 2, list->pdata[scroll + i], scroll + i, scroll + i == sel);
+    draw_row(y + 2 + i, x + 1, w - 2, list->pdata[scroll + i], scroll + i == sel);
   if (n > inner) {
     bg(C_BG);
     putf(y + h - 1, x + w - 12, 10, C_DIM, " %d/%d ", sel + 1, n);
@@ -541,7 +562,7 @@ static void draw_header(int cols) {
       x += put(0, x, cols - x, C_MAUVE, v);
       bold(FALSE);
     } else {
-      x += put_link(0, x, cols - x, C_SUB, C_SURF, v, NCKEY_TAB);
+      x += put_link(0, x, cols - x, C_SUB, C_SURF, v, '1' + i); /* keys 1-5 pick a view */
     }
   }
   g_autoptr(GDateTime) now = g_date_time_new_now_local();
@@ -736,6 +757,8 @@ static void modal_free(Modal *m) {
 
 /* removes m from the stack, runs its callback, frees it */
 static void modal_close(Modal *m, int idx, const char *text) {
+  if (m->kind == M_MENU && idx >= (int)m->items->len)
+    idx = -1; /* stale click from before the menu changed */
   g_ptr_array_remove(modals, m);
   if (m->kind == M_MENU && m->mcb)
     m->mcb(idx, m->ud);
@@ -885,6 +908,14 @@ uint32_t ui_mouse(const ncinput *ni) {
     button_down = sliding = FALSE;
     return 0;
   }
+  /* A held button repeats presses while moving. If a release got lost (button
+   * let go outside the window) the next real click comes much later: don't
+   * treat that as a drag of whatever was held before. */
+  gint64 now = g_get_monotonic_time();
+  if (button && now - last_button > G_USEC_PER_SEC)
+    button_down = sliding = FALSE;
+  if (button)
+    last_button = now;
   gboolean drag = button && button_down;
   if (button)
     button_down = TRUE;
@@ -906,11 +937,8 @@ uint32_t ui_mouse(const ncinput *ni) {
 
   if (ni->id == NCKEY_SCROLL_UP || ni->id == NCKEY_SCROLL_DOWN) {
     int delta = ni->id == NCKEY_SCROLL_UP ? -1 : 1;
-    if (!m && h && h->kind == HIT_VOL) {
-      g_autoptr(GPtrArray) list = visible();
-      select_idx(list, h->value);
-      return delta < 0 ? '+' : '-';
-    }
+    if (!m && h && h->kind == HIT_VOL)
+      return select_entry(h->value) ? (delta < 0 ? '+' : '-') : 0;
     if (!m && h && h->kind == HIT_DVOL)
       return delta < 0 ? '+' : '-';
     if (!m && h && h->kind == HIT_DBAL)
@@ -940,9 +968,8 @@ uint32_t ui_mouse(const ncinput *ni) {
   if (h->kind == HIT_KEY)
     return left ? (uint32_t)h->value : 0;
   if (h->kind == HIT_ROW || h->kind == HIT_VOL) {
-    g_autoptr(GPtrArray) list = visible();
-    select_idx(list, h->value);
-    app_dirty();
+    if (!select_entry(h->value))
+      return 0; /* vanished since the last frame */
     if (right)
       return ' '; /* entry menu */
   }
@@ -985,9 +1012,9 @@ void ui_stop(void) {
 
 int ui_input_fd(void) { return notcurses_inputready_fd(nc); }
 
-gboolean ui_next_input(ncinput *ni) {
+int ui_next_input(ncinput *ni) {
   uint32_t id = notcurses_get_nblock(nc, ni);
-  return id != 0 && id != (uint32_t)-1;
+  return id == (uint32_t)-1 ? -1 : id != 0;
 }
 
 gboolean ui_animating(void) { return au_metering(); }

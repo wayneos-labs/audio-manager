@@ -4,7 +4,7 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 
 ## Features
 
-- **Five views** (`Tab`): Playback (apps), Recording (apps), Outputs, Inputs, Cards. Lists update live; the default device is marked `●` and sorted first.
+- **Five views** (`Tab`, `Shift+Tab`, `1`–`5` or click a header tab): Playback (apps), Recording (apps), Outputs, Inputs, Cards. Lists update live; the default device is marked `●` and sorted first.
 - **Volume & mute**: `+`/`-` in 5% steps up to 150%, `m` mutes, mouse wheel over a volume bar changes it. Per-channel volumes and dB are shown in the details.
 - **Balance** (`<`/`>`): shift left/right in 10% steps, center from the menu.
 - **Mouse sliders**: click or drag the volume bars (list and details) and the balance track (details) to set them.
@@ -55,7 +55,8 @@ Use a terminal of at least 72×20 with UTF-8 and true color for the intended loo
 | `p` | Port (outputs/inputs) · profile (cards) |
 | `v` | Virtual devices |
 | `o` | Settings, sample rate, buffer size |
-| `Tab` / `/` / `Esc` | Next view / search / clear search |
+| `Tab` / `Shift+Tab` / `1`–`5` | Next / previous / specific view |
+| `/` / `Esc` | Search / clear search |
 | `?` / `q` | Help / quit |
 
 In menus: `↑`/`↓` select, `Enter` or `1`–`9` choose, `q`, `←` or `Backspace` cancel.
@@ -105,5 +106,5 @@ Events shown in the log pane are also written to `~/.local/state/audio-manager/e
 - Apps are identified by their application id, falling back to the process binary or name.
 - WirePlumber restores stream volumes on its own as well; per-app memory additionally restores the device and balance.
 - Internal streams of virtual devices and level-meter streams (of this app and pavucontrol) are hidden from the lists.
-- Auto-switch only applies to hardware devices; virtual sinks created by other tools are left alone. A newly created combined output or noise-suppressed mic becomes the default right away.
+- Auto-switch only applies to newly plugged-in hardware (its card must have just appeared): switching a card profile or a Bluetooth A2DP↔HFP flip does not steal the default, nor do devices reappearing after a PipeWire restart. Virtual sinks created by other tools are left alone. A newly created combined output or noise-suppressed mic becomes the default right away.
 - A single `Esc` press is only processed together with the next key (a notcurses 3.0.7 limitation); use `q` or `←` to close menus instantly.

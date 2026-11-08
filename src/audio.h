@@ -3,6 +3,7 @@
 #include <pulse/pulseaudio.h>
 
 #define AU_MAX_PERCENT 150
+#define AU_SETTLE_US (5 * G_USEC_PER_SEC) /* hotplug window and reconnect grace period */
 
 /* order matches the UI views */
 typedef enum { AU_PLAYBACK, AU_RECORDING, AU_OUTPUT, AU_INPUT, AU_CARD, AU_NKINDS } AuKind;
@@ -28,6 +29,10 @@ typedef struct {
   guint32 monitor_src; /* outputs: their monitor source */
   char *active;   /* active port (devices) or profile (cards) */
   GPtrArray *options; /* AuOption: ports or profiles */
+  /* local state, kept when the server replaces the entry */
+  int vol_pending, mute_pending; /* requests in flight: e->vol / e->mute are ours until answered */
+  gint64 appeared;     /* monotonic time it was announced as new, 0 = from the initial list */
+  float last_balance;  /* restored when raising the volume from 0 */
 } AuEntry;
 
 typedef void (*AuNewFn)(AuEntry *e); /* an entry appeared after the initial load (hotplug, new stream) */
@@ -35,6 +40,8 @@ typedef void (*AuNewFn)(AuEntry *e); /* an entry appeared after the initial load
 void au_init(AuNewFn on_new);
 void au_stop(void);
 gboolean au_ready(void);
+gboolean au_settled(void);             /* connected long enough that new devices are real hotplug */
+gboolean au_card_is_new(guint32 card); /* card appeared within AU_SETTLE_US */
 gboolean au_metering(void);            /* meters running: keep redrawing */
 float au_level(const AuEntry *e);      /* live peak 0..1; recording streams show their source */
 gboolean au_can_balance(const AuEntry *e);

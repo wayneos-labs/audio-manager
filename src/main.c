@@ -141,14 +141,24 @@ static AuEntry *ctx_entry(MenuCtx *c) { return au_find(c->kind, c->index); }
 /* ---------- virtual devices ---------- */
 
 /* value of key=... in module arguments (quoted values not needed here) */
+/* value of key=... in module arguments; plain, "double" or 'single' quoted */
 static char *mod_arg(const char *args, const char *key) {
   g_autofree char *needle = g_strconcat(key, "=", NULL);
   for (const char *p = strstr(args, needle); p; p = strstr(p + 1, needle))
     if (p == args || p[-1] == ' ') {
       p += strlen(needle);
+      if (*p == '"' || *p == '\'') {
+        const char *end = strchr(p + 1, *p);
+        return end ? g_strndup(p + 1, end - p - 1) : g_strdup(p + 1);
+      }
       return g_strndup(p, strcspn(p, " "));
     }
   return NULL;
+}
+
+/* device names go into module arguments in double quotes */
+static gboolean arg_safe(const char *s) {
+  return s && !strpbrk(s, "\"'\\");
 }
 
 static const char *label_of(AuKind k, const char *name) {
@@ -189,7 +199,7 @@ static void create_combined(void) {
   int n = 0;
   for (guint i = 0; i < outs->len; i++) {
     AuEntry *o = outs->pdata[i];
-    if (o->device == PA_INVALID_INDEX)
+    if (o->device == PA_INVALID_INDEX || !arg_safe(o->name))
       continue; /* hardware outputs only */
     g_string_append_printf(slaves, "%s%s", n++ ? "," : "", o->name);
   }
@@ -200,7 +210,7 @@ static void create_combined(void) {
   }
   g_autofree char *name = g_strdup_printf("am_combined_%" G_GINT64_FORMAT, g_get_real_time() / G_USEC_PER_SEC);
   g_autofree char *args = g_strdup_printf("sink_name=%s sink_properties='device.description=\"Combined output\"' "
-                                          "slaves=%s", name, slaves->str);
+                                          "slaves=\"%s\"", name, slaves->str);
   g_string_free(slaves, TRUE);
   if (au_load_module("module-combine-sink", args, "combined output")) {
     smart_expect_default(name);
@@ -211,7 +221,7 @@ static void loopback_sink_cb(int idx, gpointer ud) {
   MenuCtx *c = ud;
   if (idx < 0)
     return;
-  g_autofree char *args = g_strdup_printf("source=%s sink=%s latency_msec=50 "
+  g_autofree char *args = g_strdup_printf("source=\"%s\" sink=\"%s\" latency_msec=50 "
                                           "source_output_properties='media.name=\"Loopback\"' "
                                           "sink_input_properties='media.name=\"Loopback\"'",
                                           c->extra, (char *)c->args->pdata[idx]);
@@ -228,7 +238,7 @@ static void device_pick(AuKind k, gboolean monitors, const char *title, const ch
   GPtrArray *devs = au_list(k);
   for (guint i = 0; i < devs->len; i++) {
     AuEntry *d = devs->pdata[i];
-    if (d->monitor && !monitors)
+    if ((d->monitor && !monitors) || !arg_safe(d->name))
       continue;
     ctx_add(c, l, 0, d->name, "%s%s%s", d->label, d->monitor ? "  (monitor)" : "", au_is_default(d) ? "  (default)" : "");
   }
@@ -262,10 +272,11 @@ static void ns_cb(int idx, gpointer ud) {
   g_autofree char *name = g_strdup_printf("am_ns_%" G_GINT64_FORMAT, g_get_real_time() / G_USEC_PER_SEC);
   /* webrtc processing = echo cancellation + noise suppression; the sink is its echo reference */
   g_autofree char *args = g_strdup_printf(
-      "source_master=%s%s%s aec_method=webrtc source_name=%s sink_name=%s_ref "
+      "source_master=\"%s\"%s%s%s aec_method=webrtc source_name=%s sink_name=%s_ref "
       "source_properties='device.description=\"%s (noise suppressed)\"' "
       "sink_properties='device.description=\"Noise suppression reference\"'",
-      src, out ? " sink_master=" : "", out ? out->name : "", name, name, label);
+      src, out && arg_safe(out->name) ? " sink_master=\"" : "", out && arg_safe(out->name) ? out->name : "",
+      out && arg_safe(out->name) ? "\"" : "", name, name, label);
   g_autofree char *what = g_strdup_printf("noise suppression on %s", mic ? mic->label : src);
   if (au_load_module("module-echo-cancel", args, what)) {
     smart_expect_default(name);
@@ -273,6 +284,23 @@ static void ns_cb(int idx, gpointer ud) {
 }
 
 enum { V_COMBINE, V_LOOPBACK, V_NS, V_REMOVE };
+
+/* ud: "index\tname\targs\tdescription" as shown in the menu */
+static void remove_checked(GPtrArray *mods, gpointer ud) {
+  g_autofree char *want = ud;
+  g_auto(GStrv) f = g_strsplit(want, "\t", 4);
+  if (!mods || g_strv_length(f) != 4)
+    return;
+  guint32 index = (guint32)g_ascii_strtoull(f[0], NULL, 10);
+  for (guint i = 0; i < mods->len; i++) {
+    AuModule *m = mods->pdata[i];
+    if (m->index == index && g_str_equal(m->name, f[1]) && g_str_equal(m->args, f[2])) {
+      au_unload_module(index, f[3]);
+      return;
+    }
+  }
+  app_log(LOG_WARN, "%s is already gone", f[3]);
+}
 
 static void virtual_cb(int idx, gpointer ud) {
   MenuCtx *c = ud;
@@ -288,13 +316,10 @@ static void virtual_cb(int idx, gpointer ud) {
     device_pick(AU_INPUT, FALSE, "Noise suppression",
                 "Creates a cleaned-up copy of this microphone and makes it the default input.", NULL, ns_cb);
     break;
-  case V_REMOVE: {
-    g_autofree char *what = g_strdup(c->args->pdata[idx]);
-    char *sep = strchr(what, '\t');
-    *sep = 0;
-    au_unload_module((guint32)g_ascii_strtoull(what, NULL, 10), sep + 1);
+  case V_REMOVE:
+    /* module ids get reused: check it is still the one the menu showed */
+    au_modules_fetch(remove_checked, g_strdup(c->args->pdata[idx]));
     break;
-  }
   }
 }
 
@@ -314,7 +339,7 @@ static void virtual_show(GPtrArray *mods, gpointer ud) {
     g_autofree char *desc = mod_desc(m);
     if (!desc)
       continue;
-    g_autofree char *arg = g_strdup_printf("%u\t%s", m->index, desc);
+    g_autofree char *arg = g_strdup_printf("%u\t%s\t%s\t%s", m->index, m->name, m->args, desc);
     ctx_add(c, l, V_REMOVE, arg, "✖ Remove %s", desc);
   }
   ctx_show(c, l, "Virtual devices", "They last until PipeWire restarts.", 0, virtual_cb);
@@ -636,6 +661,7 @@ static void show_help(void) {
           "+/→  louder    -/←  quieter    m  mute    (5% steps, up to 150%)\n"
           "⏎/␣  menu      d  default output/input · move app to another device\n"
           "p  port (outputs/inputs) · profile (cards)     </>  balance left/right\n"
+          "1-5  jump to a view    Shift+⇥  previous view\n"
           "v  virtual devices: combined output, loopback, noise-suppressed mic\n"
           "Apps get their last volume, mute, balance and device back (settings: o)\n"
           "↑↓/jk  select        PgUp/PgDn  page       g/G  first/last\n"
@@ -666,7 +692,8 @@ static void handle_key(const ncinput *ni) {
   case NCKEY_END: case 'G': ui_move(100000); return;
   case 'o': settings_menu(0); return;
   case 'v': au_modules_fetch(virtual_show, NULL); return;
-  case NCKEY_TAB: ui_cycle_view(); return;
+  case NCKEY_TAB: ui_cycle_view(ncinput_shift_p(ni) ? -1 : 1); return;
+  case '1': case '2': case '3': case '4': case '5': ui_set_view(k - '1'); return;
   case '/': ui_prompt("Search", "Filter by name:", "", FALSE, NULL, search_cb, NULL, NULL); return;
   case NCKEY_ESC: ui_set_search(NULL); return;
   case '?': show_help(); return;
@@ -697,7 +724,8 @@ static void dispatch(const ncinput *ni) {
 static gboolean on_input(gint fd, GIOCondition cond, gpointer ud) {
   (void)fd; (void)cond; (void)ud;
   ncinput ni;
-  while (ui_next_input(&ni)) {
+  int got;
+  while ((got = ui_next_input(&ni)) > 0) {
     /* before the release filter: hover motion arrives as a "release" event */
     if (nckey_mouse_p(ni.id)) {
       uint32_t key = ui_mouse(&ni);
@@ -725,6 +753,11 @@ static gboolean on_input(gint fd, GIOCondition cond, gpointer ud) {
       ni.alt = false;
     }
     dispatch(&ni);
+  }
+  if (got < 0) { /* the fd would stay readable: don't spin */
+    app_log(LOG_ERR, "Reading terminal input failed");
+    app_quit();
+    return G_SOURCE_REMOVE;
   }
   if (dirty) {
     dirty = FALSE;
@@ -780,11 +813,12 @@ int main(int argc, char **argv) {
   g_timeout_add(100, on_tick, NULL);
   g_unix_signal_add(SIGTERM, on_signal, NULL);
   g_unix_signal_add(SIGHUP, on_signal, NULL);
+  g_unix_signal_add(SIGINT, on_signal, NULL); /* else notcurses' handler exits without saving */
   ui_render();
   g_main_loop_run(loop);
 
+  config_flush(); /* before releasing the name: the tray reloads the config when it vanishes */
   g_bus_unown_name(ui_name);
-  config_flush();
   au_stop();
   ui_stop();
   g_main_loop_unref(loop);

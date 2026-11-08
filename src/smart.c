@@ -14,8 +14,13 @@ void smart_expect_default(const char *name) {
 
 /* ---------- per-app memory ---------- */
 
+/* becomes an ini group name: no brackets or control characters allowed */
 static char *app_key(const AuEntry *e) {
-  return g_strconcat(e->kind == AU_PLAYBACK ? "play:" : "rec:", e->app_id, NULL);
+  char *k = g_strconcat(e->kind == AU_PLAYBACK ? "play:" : "rec:", e->app_id, NULL);
+  for (char *p = k; *p; p++)
+    if (*p == '[' || *p == ']' || (guchar)*p < 0x20)
+      *p = '_';
+  return k;
 }
 
 static AuKind dev_kind(const AuEntry *stream) {
@@ -66,9 +71,13 @@ void smart_new_entry(AuEntry *e) {
     restore_app(e);
     return;
   }
-  /* hardware only: virtual sinks (no card) come and go with other tools */
+  /* Real hotplug only: the device's card must itself have just appeared.
+   * A profile switch or a Bluetooth A2DP<->HFP flip recreates the sink of an
+   * existing card, and right after (re)connecting WirePlumber is still
+   * bringing devices up and restoring its own default. Virtual sinks have no
+   * card at all. */
   if (!cfg.auto_switch || (e->kind != AU_OUTPUT && e->kind != AU_INPUT) || e->device == PA_INVALID_INDEX ||
-      au_is_default(e))
+      au_is_default(e) || !au_settled() || !au_card_is_new(e->device))
     return;
   if (au_set_default(e))
     app_log(LOG_OK, "Switched to new %s: %s", e->kind == AU_OUTPUT ? "output" : "input", e->label);

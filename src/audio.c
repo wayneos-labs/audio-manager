@@ -7,6 +7,7 @@ static pa_context *ctx;
 static GPtrArray *lists[AU_NKINDS];
 static char *def_sink, *def_source, *server;
 static gboolean ready, retry_logged;
+static gint64 ready_time; /* when the current connection became ready */
 static guint retry_id;
 static AuNewFn new_fn;
 
@@ -15,6 +16,8 @@ static AuNewFn new_fn;
 typedef struct {
   pa_stream *s;
   guint32 src;     /* source recorded from */
+  guint32 stream;  /* monitored playback stream, PA_INVALID_INDEX = whole source */
+  gboolean dead;   /* server ended the meter stream: recreate on the next sync */
   float level;     /* 0..1 linear peak, decaying */
   gint64 time;     /* last data, monotonic µs */
 } Meter;
@@ -81,9 +84,23 @@ static gboolean logged(const AuEntry *e) {
 static void entry_put(AuEntry *e, gboolean announce) {
   int pos = find_pos(e->kind, e->index);
   if (pos >= 0) {
-    entry_free(lists[e->kind]->pdata[pos]);
+    AuEntry *old = lists[e->kind]->pdata[pos];
+    /* a server echo of an older request must not undo newer local changes */
+    if (old->vol_pending) {
+      e->vol = old->vol;
+      e->vol_pending = old->vol_pending;
+    }
+    if (old->mute_pending) {
+      e->mute = old->mute;
+      e->mute_pending = old->mute_pending;
+    }
+    e->appeared = old->appeared;
+    e->last_balance = old->last_balance;
+    entry_free(old);
     lists[e->kind]->pdata[pos] = e;
   } else {
+    if (announce)
+      e->appeared = g_get_monotonic_time();
     g_ptr_array_add(lists[e->kind], e);
     if (announce && logged(e))
       app_log(LOG_INFO, "%s added: %s", kind_names[e->kind], e->label);
@@ -277,17 +294,18 @@ static void subscribe_cb(pa_context *c, pa_subscription_event_type_t t, uint32_t
 }
 
 static void load_all(void) {
+  /* subscribe first: a device appearing between list reply and subscription would be missed */
+  pa_operation_unref(pa_context_subscribe(ctx, PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE |
+                                              PA_SUBSCRIPTION_MASK_SINK_INPUT |
+                                              PA_SUBSCRIPTION_MASK_SOURCE_OUTPUT |
+                                              PA_SUBSCRIPTION_MASK_CARD | PA_SUBSCRIPTION_MASK_SERVER,
+                                          NULL, NULL));
   pa_operation_unref(pa_context_get_server_info(ctx, server_cb, NULL));
   pa_operation_unref(pa_context_get_sink_info_list(ctx, sink_cb, NULL));
   pa_operation_unref(pa_context_get_source_info_list(ctx, source_cb, NULL));
   pa_operation_unref(pa_context_get_sink_input_info_list(ctx, sink_input_cb, NULL));
   pa_operation_unref(pa_context_get_source_output_info_list(ctx, source_output_cb, NULL));
   pa_operation_unref(pa_context_get_card_info_list(ctx, card_cb, NULL));
-  pa_operation_unref(pa_context_subscribe(ctx, PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE |
-                                              PA_SUBSCRIPTION_MASK_SINK_INPUT |
-                                              PA_SUBSCRIPTION_MASK_SOURCE_OUTPUT |
-                                              PA_SUBSCRIPTION_MASK_CARD | PA_SUBSCRIPTION_MASK_SERVER,
-                                          NULL, NULL));
 }
 
 /* ---------- peak meters ---------- */
@@ -313,6 +331,7 @@ static void meter_read(pa_stream *s, size_t n, void *ud) {
 static void meter_free(Meter *m) {
   if (m->s) {
     pa_stream_set_read_callback(m->s, NULL, NULL);
+    pa_stream_set_state_callback(m->s, NULL, NULL);
     pa_stream_disconnect(m->s);
     pa_stream_unref(m->s);
   }
@@ -320,9 +339,25 @@ static void meter_free(Meter *m) {
 }
 
 /* stream = PA_INVALID_INDEX: the whole source; else that playback stream only */
+static gboolean meters_retry(gpointer ud) {
+  (void)ud;
+  meters_schedule();
+  return G_SOURCE_REMOVE;
+}
+
+static void meter_state(pa_stream *s, void *ud) {
+  Meter *m = ud;
+  pa_stream_state_t st = pa_stream_get_state(s);
+  if ((st == PA_STREAM_FAILED || st == PA_STREAM_TERMINATED) && !m->dead) {
+    m->dead = TRUE;
+    g_timeout_add_seconds(1, meters_retry, NULL); /* delayed: a failing source must not spin */
+  }
+}
+
 static Meter *meter_new(guint32 src, guint32 stream) {
   Meter *m = g_new0(Meter, 1);
   m->src = src;
+  m->stream = stream;
   pa_sample_spec ss = {.format = PA_SAMPLE_FLOAT32NE, .rate = 25, .channels = 1};
   m->s = pa_stream_new(ctx, "Peak detect", &ss, NULL);
   if (!m->s)
@@ -330,6 +365,7 @@ static Meter *meter_new(guint32 src, guint32 stream) {
   if (stream != PA_INVALID_INDEX)
     pa_stream_set_monitor_stream(m->s, stream);
   pa_stream_set_read_callback(m->s, meter_read, m);
+  pa_stream_set_state_callback(m->s, meter_state, m);
   pa_buffer_attr attr = {.maxlength = (uint32_t)-1, .fragsize = sizeof(float)};
   char dev[16];
   g_snprintf(dev, sizeof dev, "%u", src);
@@ -372,7 +408,10 @@ static gboolean meters_sync(gpointer ud) {
     g_hash_table_iter_init(&it, meters[k]);
     while (g_hash_table_iter_next(&it, &key, &val)) {
       AuEntry *e = au_find(k, GPOINTER_TO_UINT(key));
-      if (!e || meter_src(e) != ((Meter *)val)->src) /* gone, or stream moved */
+      Meter *m = val;
+      /* gone, moved, index reused by another stream, or ended by the server */
+      if (!e || meter_src(e) != m->src || m->dead ||
+          m->stream != (k == AU_PLAYBACK ? e->index : PA_INVALID_INDEX))
         g_hash_table_iter_remove(&it);
     }
     for (guint i = 0; i < lists[k]->len; i++) {
@@ -427,6 +466,7 @@ static void state_cb(pa_context *c, void *ud) {
   switch (pa_context_get_state(c)) {
   case PA_CONTEXT_READY:
     ready = TRUE;
+    ready_time = g_get_monotonic_time();
     retry_logged = FALSE;
     load_all();
     break;
@@ -485,6 +525,15 @@ void au_stop(void) {
 }
 
 gboolean au_ready(void) { return ready; }
+
+gboolean au_settled(void) {
+  return ready && g_get_monotonic_time() - ready_time > AU_SETTLE_US;
+}
+
+gboolean au_card_is_new(guint32 card) {
+  AuEntry *c = au_find(AU_CARD, card);
+  return c && c->appeared && g_get_monotonic_time() - c->appeared < AU_SETTLE_US;
+}
 
 gboolean au_metering(void) {
   return ready && (g_hash_table_size(meters[AU_OUTPUT]) || g_hash_table_size(meters[AU_INPUT]));
@@ -552,36 +601,85 @@ const char *au_option_desc(const AuEntry *e, const char *name) {
 
 /* ---------- actions ---------- */
 
-static void op_cb(pa_context *c, int success, void *ud) {
-  if (!success)
-    app_log(LOG_ERR, "%s failed: %s", (char *)ud, pa_strerror(pa_context_errno(c)));
-  g_free(ud);
+/* Every request carries an Op; it is freed by its reply callback or, when the
+ * context goes away first, by the cancel hook. */
+typedef enum { OP_PLAIN, OP_VOL, OP_MUTE } OpKind;
+
+typedef struct {
+  char *what;     /* for the log */
+  OpKind kind;
+  AuKind ekind;   /* entry with a pending local value (OP_VOL / OP_MUTE) */
+  guint32 index;
+} Op;
+
+static Op *op_new(const char *what, OpKind kind, const AuEntry *e) {
+  Op *o = g_new0(Op, 1);
+  o->what = g_strdup(what);
+  o->kind = kind;
+  if (e) {
+    o->ekind = e->kind;
+    o->index = e->index;
+  }
+  return o;
 }
 
-/* what: action name for the error message */
-static gboolean op(pa_operation *o, char *what) {
-  if (!o) {
-    app_log(LOG_ERR, "%s failed: %s", what, pa_strerror(pa_context_errno(ctx)));
-    g_free(what);
+static void op_free(Op *o) {
+  g_free(o->what);
+  g_free(o);
+}
+
+/* a pending volume/mute request finished: once none is left, re-read the
+ * entry so a failed or superseded request cannot leave a stale local value */
+static void op_settle(Op *o) {
+  AuEntry *e = o->kind != OP_PLAIN ? au_find(o->ekind, o->index) : NULL;
+  if (!e)
+    return;
+  int *pending = o->kind == OP_VOL ? &e->vol_pending : &e->mute_pending;
+  if (*pending > 0 && --*pending == 0)
+    query(o->ekind, o->index, FALSE);
+}
+
+static void op_state_cb(pa_operation *po, void *ud) {
+  if (pa_operation_get_state(po) == PA_OPERATION_CANCELLED)
+    op_free(ud);
+}
+
+static void op_cb(pa_context *c, int success, void *ud) {
+  Op *o = ud;
+  if (!success)
+    app_log(LOG_ERR, "%s failed: %s", o->what, pa_strerror(pa_context_errno(c)));
+  op_settle(o);
+  op_free(o);
+}
+
+/* takes ownership of u */
+static gboolean op(pa_operation *po, Op *u) {
+  if (!po) {
+    app_log(LOG_ERR, "%s failed: %s", u->what, pa_strerror(pa_context_errno(ctx)));
+    op_free(u);
     return FALSE;
   }
-  pa_operation_unref(o);
+  pa_operation_set_state_callback(po, op_state_cb, u);
+  pa_operation_unref(po);
   return TRUE;
 }
 
 static gboolean apply_volume(AuEntry *e, pa_cvolume v) {
-  char *what = g_strdup("Volume change");
+  Op *u = op_new("Volume change", OP_VOL, e);
   pa_operation *o = NULL;
   switch (e->kind) {
-  case AU_OUTPUT: o = pa_context_set_sink_volume_by_index(ctx, e->index, &v, op_cb, what); break;
-  case AU_INPUT: o = pa_context_set_source_volume_by_index(ctx, e->index, &v, op_cb, what); break;
-  case AU_PLAYBACK: o = pa_context_set_sink_input_volume(ctx, e->index, &v, op_cb, what); break;
-  case AU_RECORDING: o = pa_context_set_source_output_volume(ctx, e->index, &v, op_cb, what); break;
-  default: g_free(what); return FALSE;
+  case AU_OUTPUT: o = pa_context_set_sink_volume_by_index(ctx, e->index, &v, op_cb, u); break;
+  case AU_INPUT: o = pa_context_set_source_volume_by_index(ctx, e->index, &v, op_cb, u); break;
+  case AU_PLAYBACK: o = pa_context_set_sink_input_volume(ctx, e->index, &v, op_cb, u); break;
+  case AU_RECORDING: o = pa_context_set_source_output_volume(ctx, e->index, &v, op_cb, u); break;
+  default: op_free(u); return FALSE;
   }
-  if (!op(o, what))
+  if (!op(o, u))
     return FALSE;
-  e->vol = v; /* fast key repeat builds on this before the server echoes it */
+  /* fast key repeat and drags build on this; entry_put keeps it until the
+   * last request is answered */
+  e->vol = v;
+  e->vol_pending++;
   app_dirty();
   return TRUE;
 }
@@ -591,10 +689,16 @@ gboolean au_set_volume(AuEntry *e, int pct) {
     return FALSE;
   pa_cvolume v = e->vol;
   pa_volume_t target = (pa_volume_t)((guint64)CLAMP(pct, 0, AU_MAX_PERCENT) * PA_VOLUME_NORM / 100);
-  if (pa_cvolume_max(&v) == PA_VOLUME_MUTED)
+  if (pa_cvolume_max(&v) == PA_VOLUME_MUTED) {
+    /* all channels are 0: the balance is gone, use the one from before */
     pa_cvolume_set(&v, v.channels, target);
-  else
+    if (target && au_can_balance(e) && e->last_balance != 0)
+      pa_cvolume_set_balance(&v, &e->map, e->last_balance);
+  } else {
+    if (au_can_balance(e))
+      e->last_balance = pa_cvolume_get_balance(&v, &e->map);
     pa_cvolume_scale(&v, target); /* keeps the balance */
+  }
   return apply_volume(e, v);
 }
 
@@ -604,24 +708,26 @@ gboolean au_set_balance(AuEntry *e, float balance) {
   pa_cvolume v = e->vol;
   if (!pa_cvolume_set_balance(&v, &e->map, CLAMP(balance, -1.0f, 1.0f)))
     return FALSE;
+  e->last_balance = CLAMP(balance, -1.0f, 1.0f);
   return apply_volume(e, v);
 }
 
 gboolean au_set_mute(AuEntry *e, gboolean mute) {
   if (!ready || !e->has_vol)
     return FALSE;
-  char *what = g_strdup(mute ? "Mute" : "Unmute");
+  Op *u = op_new(mute ? "Mute" : "Unmute", OP_MUTE, e);
   pa_operation *o = NULL;
   switch (e->kind) {
-  case AU_OUTPUT: o = pa_context_set_sink_mute_by_index(ctx, e->index, mute, op_cb, what); break;
-  case AU_INPUT: o = pa_context_set_source_mute_by_index(ctx, e->index, mute, op_cb, what); break;
-  case AU_PLAYBACK: o = pa_context_set_sink_input_mute(ctx, e->index, mute, op_cb, what); break;
-  case AU_RECORDING: o = pa_context_set_source_output_mute(ctx, e->index, mute, op_cb, what); break;
-  default: g_free(what); return FALSE;
+  case AU_OUTPUT: o = pa_context_set_sink_mute_by_index(ctx, e->index, mute, op_cb, u); break;
+  case AU_INPUT: o = pa_context_set_source_mute_by_index(ctx, e->index, mute, op_cb, u); break;
+  case AU_PLAYBACK: o = pa_context_set_sink_input_mute(ctx, e->index, mute, op_cb, u); break;
+  case AU_RECORDING: o = pa_context_set_source_output_mute(ctx, e->index, mute, op_cb, u); break;
+  default: op_free(u); return FALSE;
   }
-  if (!op(o, what))
+  if (!op(o, u))
     return FALSE;
   e->mute = mute;
+  e->mute_pending++;
   app_dirty();
   return TRUE;
 }
@@ -629,32 +735,32 @@ gboolean au_set_mute(AuEntry *e, gboolean mute) {
 gboolean au_set_default(AuEntry *e) {
   if (!ready || (e->kind != AU_OUTPUT && e->kind != AU_INPUT))
     return FALSE;
-  char *what = g_strdup("Setting the default device");
-  return op(e->kind == AU_OUTPUT ? pa_context_set_default_sink(ctx, e->name, op_cb, what)
-                                 : pa_context_set_default_source(ctx, e->name, op_cb, what), what);
+  Op *u = op_new("Setting the default device", OP_PLAIN, NULL);
+  return op(e->kind == AU_OUTPUT ? pa_context_set_default_sink(ctx, e->name, op_cb, u)
+                                 : pa_context_set_default_source(ctx, e->name, op_cb, u), u);
 }
 
 gboolean au_move(AuEntry *e, guint32 device) {
   if (!ready || (e->kind != AU_PLAYBACK && e->kind != AU_RECORDING))
     return FALSE;
-  char *what = g_strdup("Moving the stream");
-  return op(e->kind == AU_PLAYBACK ? pa_context_move_sink_input_by_index(ctx, e->index, device, op_cb, what)
-                                   : pa_context_move_source_output_by_index(ctx, e->index, device, op_cb, what),
-            what);
+  Op *u = op_new("Moving the stream", OP_PLAIN, NULL);
+  return op(e->kind == AU_PLAYBACK ? pa_context_move_sink_input_by_index(ctx, e->index, device, op_cb, u)
+                                   : pa_context_move_source_output_by_index(ctx, e->index, device, op_cb, u),
+            u);
 }
 
 gboolean au_set_option(AuEntry *e, const char *name) {
   if (!ready)
     return FALSE;
-  char *what = g_strdup(e->kind == AU_CARD ? "Profile switch" : "Port switch");
+  Op *u = op_new(e->kind == AU_CARD ? "Profile switch" : "Port switch", OP_PLAIN, NULL);
   pa_operation *o = NULL;
   switch (e->kind) {
-  case AU_OUTPUT: o = pa_context_set_sink_port_by_index(ctx, e->index, name, op_cb, what); break;
-  case AU_INPUT: o = pa_context_set_source_port_by_index(ctx, e->index, name, op_cb, what); break;
-  case AU_CARD: o = pa_context_set_card_profile_by_index(ctx, e->index, name, op_cb, what); break;
-  default: g_free(what); return FALSE;
+  case AU_OUTPUT: o = pa_context_set_sink_port_by_index(ctx, e->index, name, op_cb, u); break;
+  case AU_INPUT: o = pa_context_set_source_port_by_index(ctx, e->index, name, op_cb, u); break;
+  case AU_CARD: o = pa_context_set_card_profile_by_index(ctx, e->index, name, op_cb, u); break;
+  default: op_free(u); return FALSE;
   }
-  return op(o, what);
+  return op(o, u);
 }
 
 /* ---------- modules ---------- */
@@ -687,6 +793,16 @@ static void module_cb(pa_context *c, const pa_module_info *i, int eol, void *ud)
   g_free(f);
 }
 
+/* context lost before the list arrived: answer the caller anyway */
+static void fetch_state_cb(pa_operation *po, void *ud) {
+  ModFetch *f = ud;
+  if (pa_operation_get_state(po) != PA_OPERATION_CANCELLED)
+    return;
+  f->cb(NULL, f->ud);
+  g_ptr_array_unref(f->mods);
+  g_free(f);
+}
+
 void au_modules_fetch(AuModulesCb cb, gpointer ud) {
   if (!ready) {
     cb(NULL, ud);
@@ -698,6 +814,7 @@ void au_modules_fetch(AuModulesCb cb, gpointer ud) {
   f->mods = g_ptr_array_new_with_free_func((GDestroyNotify)mod_free);
   pa_operation *o = pa_context_get_module_info_list(ctx, module_cb, f);
   if (o) {
+    pa_operation_set_state_callback(o, fetch_state_cb, f);
     pa_operation_unref(o);
     return;
   }
@@ -707,40 +824,35 @@ void au_modules_fetch(AuModulesCb cb, gpointer ud) {
 }
 
 static void load_cb(pa_context *c, uint32_t index, void *ud) {
+  Op *o = ud;
   if (index == PA_INVALID_INDEX)
-    app_log(LOG_ERR, "Creating %s failed: %s", (char *)ud, pa_strerror(pa_context_errno(c)));
+    app_log(LOG_ERR, "Creating %s failed: %s", o->what, pa_strerror(pa_context_errno(c)));
   else
-    app_log(LOG_OK, "Created %s", (char *)ud);
-  g_free(ud);
+    app_log(LOG_OK, "Created %s", o->what);
+  op_free(o);
 }
 
 gboolean au_load_module(const char *name, const char *args, const char *what) {
   if (!ready)
     return FALSE;
-  char *w = g_strdup(what);
-  pa_operation *o = pa_context_load_module(ctx, name, args, load_cb, w);
-  if (!o) {
-    app_log(LOG_ERR, "Creating %s failed: %s", what, pa_strerror(pa_context_errno(ctx)));
-    g_free(w);
-    return FALSE;
-  }
-  pa_operation_unref(o);
-  return TRUE;
+  Op *u = op_new(what, OP_PLAIN, NULL);
+  return op(pa_context_load_module(ctx, name, args, load_cb, u), u);
 }
 
 static void unload_cb(pa_context *c, int success, void *ud) {
+  Op *o = ud;
   if (success)
-    app_log(LOG_OK, "Removed %s", (char *)ud);
+    app_log(LOG_OK, "Removed %s", o->what);
   else
-    app_log(LOG_ERR, "Removing %s failed: %s", (char *)ud, pa_strerror(pa_context_errno(c)));
-  g_free(ud);
+    app_log(LOG_ERR, "Removing %s failed: %s", o->what, pa_strerror(pa_context_errno(c)));
+  op_free(o);
 }
 
 gboolean au_unload_module(guint32 index, const char *what) {
   if (!ready)
     return FALSE;
-  char *w = g_strdup(what);
-  return op(pa_context_unload_module(ctx, index, unload_cb, w), w);
+  Op *u = op_new(what, OP_PLAIN, NULL);
+  return op(pa_context_unload_module(ctx, index, unload_cb, u), u);
 }
 
 AuEntry *au_default(AuKind k) {
