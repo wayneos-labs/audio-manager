@@ -593,6 +593,12 @@ static void eq_rows(Cursor *c) {
     }
     putf(c->y++, vx + EQ_W + 1, c->w - 15 - EQ_W, f ? C_TEXT : C_SUB, "%+.1f dB", g);
   }
+  if (eq_limiter() && eq_limiter_available()) {
+    g_autofree char *lim = g_strdup_printf("on · ceiling %.1f dB · release %.0f ms", eq_limit_db(), eq_release_s() * 1000);
+    kv(c, "Limiter", C_TEXT, lim);
+  } else {
+    kv(c, "Limiter", C_DIM, eq_limiter_available() ? "off (e menu)" : "not installed (swh-plugins)");
+  }
   kv(c, "Keys", C_DIM, "[ ] band · +/- 1 dB · e menu");
 }
 

@@ -10,6 +10,9 @@
 #define EQ_BANDS 10
 #define EQ_MAX_DB 12
 #define EQ_SINK "am_eq"
+#define EQ_LIMIT_MIN -12.0f   /* lowest limiter ceiling, dB */
+#define EQ_RELEASE_MIN 0.01f  /* limiter release range, s (plugin: 0.01–2) */
+#define EQ_RELEASE_MAX 2.0f
 
 extern const int eq_freqs[EQ_BANDS];
 extern const char *const eq_preset_names[];
@@ -28,3 +31,8 @@ void eq_set_target(const char *sink); /* restarts the filter-chain service if on
 gboolean eq_limiter_available(void);
 gboolean eq_limiter(void);               /* wanted (applies only if available) */
 void eq_set_limiter(gboolean on);        /* restarts the filter-chain service if on */
+float eq_limit_db(void);                 /* ceiling, EQ_LIMIT_MIN..0 dB */
+float eq_release_s(void);
+void eq_set_limit(float db);             /* live + saved */
+void eq_set_release(float seconds);      /* live + saved */
+void eq_sink_ready(void);                /* call when the EQ output appears */

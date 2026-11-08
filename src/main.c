@@ -615,7 +615,39 @@ static void entry_menu(AuEntry *e) {
 
 /* ---------- equalizer ---------- */
 
-enum { E_TOGGLE, E_PRESET, E_TARGET, E_EDIT, E_LIMITER };
+enum { E_TOGGLE, E_PRESET, E_TARGET, E_EDIT, E_LIMITER, E_CEILING, E_RELEASE };
+
+static const float ceilings[] = {0.0f, -0.5f, -1.0f, -2.0f, -3.0f, -6.0f};
+static const float releases[] = {0.01f, 0.03f, 0.08f, 0.15f, 0.3f, 0.6f, 1.2f};
+
+static void ceiling_cb(int idx, gpointer ud) {
+  (void)ud;
+  if (idx >= 0)
+    eq_set_limit(ceilings[idx]);
+}
+
+static void release_cb(int idx, gpointer ud) {
+  (void)ud;
+  if (idx >= 0)
+    eq_set_release(releases[idx]);
+}
+
+/* pick-one menu of numbers formatted with fmt (one float), current marked ● */
+static void number_menu(const char *title, const char *text, const float *vals, int n, float cur, float scale,
+                        const char *fmt, MenuCb cb) {
+  GPtrArray *l = g_ptr_array_new_with_free_func(g_free);
+  int sel = 0;
+  for (int i = 0; i < n; i++) {
+    gboolean on = fabsf(vals[i] - cur) < 0.0005f;
+    if (on)
+      sel = i;
+    g_autofree char *v = g_strdup_printf(fmt, vals[i] * scale);
+    g_ptr_array_add(l, g_strdup_printf("%s %s", on ? "●" : "○", v));
+  }
+  g_ptr_array_add(l, NULL);
+  ui_menu(title, text, (char **)l->pdata, sel, NULL, cb, NULL, NULL);
+  g_ptr_array_unref(l);
+}
 
 static void eq_preset_cb(int idx, gpointer ud) {
   (void)ud;
@@ -636,6 +668,14 @@ static void eq_cb(int idx, gpointer ud) {
   switch (g_array_index(c->acts, int, idx)) {
   case E_TOGGLE: eq_enable(!eq_enabled()); break;
   case E_LIMITER: eq_set_limiter(!eq_limiter() || !eq_limiter_available()); break;
+  case E_CEILING:
+    number_menu("Limiter ceiling", "Peaks are held below this level. Lower = more headroom, quieter peaks.",
+                ceilings, G_N_ELEMENTS(ceilings), eq_limit_db(), 1, "%.1f dB", ceiling_cb);
+    break;
+  case E_RELEASE:
+    number_menu("Limiter release", "How fast the volume comes back after a peak. Short = louder but can "
+                "pump, long = smoother.", releases, G_N_ELEMENTS(releases), eq_release_s(), 1000, "%.0f ms", release_cb);
+    break;
   case E_PRESET: {
     g_autofree char **items = g_new0(char *, eq_npresets + 1);
     const char *cur = eq_preset_match();
@@ -675,8 +715,13 @@ static void eq_menu(void) {
   GPtrArray *l = g_ptr_array_new();
   ctx_add(c, l, E_TOGGLE, NULL, "%s  Equalizer", eq_enabled() ? "[✓]" : "[ ]");
   ctx_add(c, l, E_PRESET, NULL, "Preset: %s…", preset ? preset : "custom");
-  ctx_add(c, l, E_LIMITER, NULL, "%s  Limiter  %s", eq_limiter() && eq_limiter_available() ? "[✓]" : "[ ]",
-          eq_limiter_available() ? "(no clipping from boosts, ceiling -1 dB)" : "(needs: sudo apt install swh-plugins)");
+  gboolean lim = eq_limiter() && eq_limiter_available();
+  ctx_add(c, l, E_LIMITER, NULL, "%s  Limiter  %s", lim ? "[✓]" : "[ ]",
+          eq_limiter_available() ? "(no clipping from boosts)" : "(needs: sudo apt install swh-plugins)");
+  if (lim) {
+    ctx_add(c, l, E_CEILING, NULL, "    Ceiling: %.1f dB…", eq_limit_db());
+    ctx_add(c, l, E_RELEASE, NULL, "    Release: %.0f ms…", eq_release_s() * 1000);
+  }
   ctx_add(c, l, E_TARGET, NULL, "Plays into: %s…", out ? out->label : eq_target() ? eq_target() : "default output");
   if (eq_enabled())
     ctx_add(c, l, E_EDIT, NULL, "Edit bands  (Outputs › Equalizer, [ ] and +/-, or drag)");

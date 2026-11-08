@@ -26,6 +26,8 @@ static const float presets[][EQ_BANDS] = {
 
 static gboolean enabled;
 static gboolean limiter = TRUE; /* look-ahead limiter after the EQ, if installed */
+static float limit_db = -1.0f;  /* ceiling */
+static float release_s = 0.08f; /* how fast the gain comes back after a peak */
 static float gains[EQ_BANDS];
 static char *target;
 static guint save_id;
@@ -48,6 +50,10 @@ void eq_load(void) {
   enabled = g_key_file_get_boolean(kf, "equalizer", "enabled", NULL);
   if (g_key_file_has_key(kf, "equalizer", "limiter", NULL))
     limiter = g_key_file_get_boolean(kf, "equalizer", "limiter", NULL);
+  if (g_key_file_has_key(kf, "equalizer", "limit_db", NULL))
+    limit_db = CLAMP((float)g_key_file_get_double(kf, "equalizer", "limit_db", NULL), EQ_LIMIT_MIN, 0);
+  if (g_key_file_has_key(kf, "equalizer", "release_s", NULL))
+    release_s = CLAMP((float)g_key_file_get_double(kf, "equalizer", "release_s", NULL), EQ_RELEASE_MIN, EQ_RELEASE_MAX);
   g_free(target);
   target = g_key_file_get_string(kf, "equalizer", "output", NULL);
   gsize n = 0;
@@ -65,6 +71,9 @@ static void save_state(void) {
     g[i] = roundf(gains[i] * 10) / 10;
   g_key_file_set_boolean(kf, "equalizer", "enabled", enabled);
   g_key_file_set_boolean(kf, "equalizer", "limiter", limiter);
+  char num[G_ASCII_DTOSTR_BUF_SIZE];
+  g_key_file_set_value(kf, "equalizer", "limit_db", g_ascii_formatd(num, sizeof num, "%.1f", limit_db));
+  g_key_file_set_value(kf, "equalizer", "release_s", g_ascii_formatd(num, sizeof num, "%.3f", release_s));
   if (target)
     g_key_file_set_string(kf, "equalizer", "output", target);
   g_key_file_set_double_list(kf, "equalizer", "gains", g, EQ_BANDS);
@@ -77,7 +86,6 @@ static void save_state(void) {
 
 /* swh-plugins' look-ahead limiter (stereo LADSPA plugin, package swh-plugins) */
 #define LIMITER_SO "/usr/lib/ladspa/fast_lookahead_limiter_1913.so"
-#define LIMIT_DB "-1.0"
 
 gboolean eq_limiter_available(void) {
   return g_file_test(LIMITER_SO, G_FILE_TEST_EXISTS);
@@ -110,10 +118,14 @@ static void write_conf(void) {
                                 "control = { \"Freq\" = %d.0 \"Q\" = 1.41 \"Gain\" = %s } }\n",
                              ch[c], i + 1, type, eq_freqs[i], gain);
     }
-  if (lim)
-    g_string_append(s, "                    { type = ladspa name = lim plugin = \"" LIMITER_SO "\" "
-                       "label = fastLookaheadLimiter control = { \"Input gain (dB)\" = 0.0 "
-                       "\"Limit (dB)\" = " LIMIT_DB " \"Release time (s)\" = 0.08 } }\n");
+  if (lim) {
+    char db[G_ASCII_DTOSTR_BUF_SIZE], rel[G_ASCII_DTOSTR_BUF_SIZE];
+    g_string_append_printf(s, "                    { type = ladspa name = lim plugin = \"" LIMITER_SO "\" "
+                              "label = fastLookaheadLimiter control = { \"Input gain (dB)\" = 0.0 "
+                              "\"Limit (dB)\" = %s \"Release time (s)\" = %s } }\n",
+                           g_ascii_formatd(db, sizeof db, "%.1f", limit_db),
+                           g_ascii_formatd(rel, sizeof rel, "%.3f", release_s));
+  }
   g_string_append(s, "                ]\n                links = [\n");
   for (int c = 0; c < 2; c++)
     for (int i = 1; i < EQ_BANDS; i++)
@@ -214,6 +226,12 @@ static void live_send(void) {
     char gain[G_ASCII_DTOSTR_BUF_SIZE];
     g_ascii_formatd(gain, sizeof gain, "%.2f", gains[i]);
     g_string_append_printf(props, " \"bL%d:Gain\" %s \"bR%d:Gain\" %s", i + 1, gain, i + 1, gain);
+  }
+  if (limiter_active()) {
+    char db[G_ASCII_DTOSTR_BUF_SIZE], rel[G_ASCII_DTOSTR_BUF_SIZE];
+    g_string_append_printf(props, " \"lim:Limit (dB)\" %s \"lim:Release time (s)\" %s",
+                           g_ascii_formatd(db, sizeof db, "%.1f", limit_db),
+                           g_ascii_formatd(rel, sizeof rel, "%.3f", release_s));
   }
   g_string_append(props, " ] }");
   g_autoptr(GError) err = NULL;
@@ -345,6 +363,34 @@ void eq_set_limiter(gboolean on) {
     write_conf();
     restart_service();
   }
-  app_log(LOG_OK, "Equalizer limiter %s", on ? "on (ceiling " LIMIT_DB " dB)" : "off");
+  if (on)
+    app_log(LOG_OK, "Equalizer limiter on · ceiling %.1f dB · release %.0f ms", limit_db, release_s * 1000);
+  else
+    app_log(LOG_OK, "Equalizer limiter off");
   app_dirty();
+}
+
+float eq_limit_db(void) { return limit_db; }
+float eq_release_s(void) { return release_s; }
+
+void eq_set_limit(float db) {
+  limit_db = CLAMP(roundf(db * 10) / 10, EQ_LIMIT_MIN, 0);
+  live_update();
+  save_later();
+  app_log(LOG_OK, "Limiter ceiling %.1f dB", limit_db);
+  app_dirty();
+}
+
+void eq_set_release(float s) {
+  release_s = CLAMP(s, EQ_RELEASE_MIN, EQ_RELEASE_MAX);
+  live_update();
+  save_later();
+  app_log(LOG_OK, "Limiter release %.0f ms", release_s * 1000);
+  app_dirty();
+}
+
+/* the EQ output (re)appeared: changes made while filter-chain was starting
+ * could not be sent, so send the full current state */
+void eq_sink_ready(void) {
+  live_update();
 }

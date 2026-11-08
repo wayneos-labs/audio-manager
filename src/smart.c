@@ -1,6 +1,7 @@
 #include "smart.h"
 #include "app.h"
 #include "config.h"
+#include "eq.h"
 
 static char *pending_default;
 static gboolean paused;
@@ -59,6 +60,8 @@ static void restore_app(AuEntry *e) {
 /* ---------- new entries ---------- */
 
 void smart_new_entry(AuEntry *e) {
+  if (e->kind == AU_OUTPUT && g_strcmp0(e->name, EQ_SINK) == 0)
+    eq_sink_ready();
   if (pending_default && e->name && g_str_equal(e->name, pending_default)) {
     g_clear_pointer(&pending_default, g_free);
     if (au_set_default(e))
