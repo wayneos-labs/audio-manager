@@ -409,13 +409,14 @@ static void move_menu(AuEntry *e) {
   int sel = 0;
   for (guint i = 0; i < devs->len; i++) {
     AuEntry *d = devs->pdata[i];
-    if (d->monitor)
+    if (d->monitor && e->kind != AU_RECORDING) /* recording from a monitor = what an output plays */
       continue;
     gboolean cur = d->index == e->device;
     if (cur)
       sel = l->len;
     g_autofree char *arg = g_strdup_printf("%u", d->index);
-    ctx_add(c, l, 0, arg, "%s %s%s", cur ? "●" : "○", d->label, au_is_default(d) ? "  (default)" : "");
+    ctx_add(c, l, 0, arg, "%s %s%s", cur ? "●" : "○", d->label,
+            d->monitor ? "  (what it plays)" : au_is_default(d) ? "  (default)" : "");
   }
   if (!l->len) {
     app_log(LOG_WARN, "No %s to move to", e->kind == AU_PLAYBACK ? "output" : "input");
