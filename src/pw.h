@@ -22,3 +22,4 @@ void pw_settings_set(const char *key, int value); /* "clock.force-rate" / "clock
 void pw_persist_load(int *rate, int *quantum);
 gboolean pw_persist_save(int rate, int quantum); /* FALSE on error (logged) or when the file was removed */
 const char *pw_persist_path_display(void);        /* with ~ for messages */
+

@@ -222,7 +222,7 @@ static void meter(int y, int x, int w, float v, float peak) {
     float pos = (i + 1.0f) / w;
     uint32_t col = pos > 0.95f ? C_RED : pos > 0.8f ? C_YELLOW : C_GREEN;
     if (i == hold && i >= full)
-      put(y, x + i, 1, col, "┃"); /* peak hold */
+      put(y, x + i, 1, col, "▪"); /* peak hold */
     else
       put(y, x + i, 1, i < full ? col : C_BORDER, i < full ? "━" : "─");
   }

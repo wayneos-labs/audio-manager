@@ -138,3 +138,4 @@ gboolean pw_persist_save(int rate, int quantum) {
   g_string_free(s, TRUE);
   return ok;
 }
+
