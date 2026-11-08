@@ -18,6 +18,10 @@ AuEntry *ui_selected(void);
 int ui_channel_focus(void);
 void ui_set_channel_focus(const AuEntry *e, int ch);
 void ui_cycle_channel(void);
+/* equalizer band for +/- while the EQ output is selected, -1 = none */
+int ui_eq_focus(void);
+void ui_cycle_eq(int dir);
+gboolean ui_select_name(AuKind k, const char *name); /* switch view and select */
 void ui_move(int delta);
 void ui_cycle_view(int dir);  /* +1 next, -1 previous */
 void ui_set_view(int v);      /* 0..4: Playback, Recording, Outputs, Inputs, Cards */

@@ -229,6 +229,9 @@ static void sink_input_cb(pa_context *c, const pa_sink_input_info *i, int eol, v
     return;
   if (i->owner_module != PA_INVALID_INDEX)
     return; /* internal stream of a virtual device (combine, loopback, echo-cancel) */
+  const char *node = prop(i->proplist, "node.name");
+  if (node && g_str_has_prefix(node, "am_"))
+    return; /* our own filter streams (equalizer output) */
   AuEntry *e = stream_new(AU_PLAYBACK, i->index, i->name, i->proplist, i->driver);
   e->vol = i->volume;
   e->map = i->channel_map;

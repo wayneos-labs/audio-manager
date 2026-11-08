@@ -13,6 +13,7 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 - **Live level meters** for every output, input and app (peak detection, -60…0 dB, `▪` marks the 1.5 s peak hold).
 - **Devices**: set the default output/input (`d`), move an app to another device (`d` on an app; recording apps can also record from a monitor, i.e. what an output plays), switch ports such as speakers/headphones (`p`) and card profiles such as analog/HDMI/A2DP/HFP (`p` in Cards).
 - **Renaming** (`n`): give outputs, inputs and cards your own names ("Speakers" instead of "Built-in Audio Analog Stereo"); an empty name restores the device's own. ALSA and Bluetooth devices are renamed for GNOME and every other app too (WirePlumber rule; applied by restarting WirePlumber now or at next login).
+- **Equalizer** (`e`): a 10-band EQ (31 Hz–16 kHz, ±12 dB) as an "Equalizer" output that plays into the output you pick; presets (bass/treble boost, vocal, loudness, …), bands set by dragging or `[`/`]` + `+`/`-` while the Equalizer output is selected, and a look-ahead limiter (−1 dB ceiling) so boosts don't clip. Survives restarts.
 - **Bluetooth codecs**: pick SBC, AAC, LDAC, aptX, … for a Bluetooth card (`Enter` in Cards → *Bluetooth codec…*); the details show the active one.
 - **Presets** (`P`): save the default devices, every device's volume, mute, balance and port and every card's profile under a name; apply one from the TUI or the tray menu.
 - **Per-app memory**: an app's last volume, mute, balance and device are restored when it starts playing or recording again.
@@ -29,7 +30,7 @@ sudo apt install build-essential cmake pkg-config libglib2.0-dev libnotcurses-co
                  libpulse-dev pipewire-bin
 ```
 
-`pipewire-bin` provides `pw-metadata`, used for the sample rate and buffer size settings.
+`pipewire-bin` provides `pw-metadata`, used for the sample rate and buffer size settings. The equalizer's limiter needs `swh-plugins` (optional; without it the EQ runs without limiter).
 
 ## Build & install
 
@@ -60,6 +61,8 @@ Use a terminal of at least 72×20 with UTF-8 and true color for the intended loo
 | `d` | Set as default (outputs/inputs) · move to another device (apps) |
 | `p` | Port (outputs/inputs) · profile (cards) |
 | `n` | Rename an output, input or card |
+| `e` | Equalizer: on/off, preset, output it plays into |
+| `[` / `]` | Pick an equalizer band (Equalizer output selected); then `+`/`-` change it by 1 dB |
 | `v` | Virtual devices |
 | `P` | Presets: apply, save current, delete |
 | `o` | Settings, sample rate, buffer size |
@@ -103,7 +106,7 @@ Settings (`o`) are saved to `~/.config/audio-manager/config.ini`:
 | Switch to newly plugged-in devices | on |
 | Remember volume and device per app | on |
 
-Device names you chose are stored in the same file under `[aliases]` and, for ALSA/Bluetooth devices, as WirePlumber rules in `~/.config/wireplumber/{main,bluetooth}.lua.d/51-audio-manager.lua` (WirePlumber 0.4). Per-app memory is stored in the same file as `[app play:<app>]` / `[app rec:<app>]` groups. Presets live in `~/.config/audio-manager/presets.ini`; devices missing when a preset is applied are skipped and reported.
+Device names you chose are stored in the same file under `[aliases]` and, for ALSA/Bluetooth devices, as WirePlumber rules in `~/.config/wireplumber/{main,bluetooth}.lua.d/51-audio-manager.lua` (WirePlumber 0.4). The equalizer is `~/.config/audio-manager/equalizer.ini` plus `~/.config/pipewire/filter-chain.conf.d/50-audio-manager-eq.conf`, run by `filter-chain.service` (enabled when you switch the EQ on). Per-app memory is stored in the same file as `[app play:<app>]` / `[app rec:<app>]` groups. Presets live in `~/.config/audio-manager/presets.ini`; devices missing when a preset is applied are skipped and reported.
 
 Sample rate and buffer size are applied to the running PipeWire right away and saved to `~/.config/pipewire/pipewire.conf.d/50-audio-manager.conf` (`default.clock.rate`, `default.clock.allowed-rates`, `default.clock.quantum`), which PipeWire reads when it starts. Choosing *Auto* removes them; delete the file to undo everything. Virtual devices created here are saved as `pulse.cmd` entries in `~/.config/pipewire/pipewire-pulse.conf.d/50-audio-manager.conf`, which pipewire-pulse runs when it starts; removing one in the app removes its entry, and deleting the file forgets them all.
 

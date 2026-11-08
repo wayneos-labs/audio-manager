@@ -1,6 +1,7 @@
 #include "ui.h"
 #include "app.h"
 #include "audio.h"
+#include "eq.h"
 #include "smart.h"
 #include <math.h>
 #include <stdarg.h>
@@ -25,6 +26,9 @@
 
 static struct notcurses *nc;
 static struct ncplane *P;
+
+static int eq_focus = -1; /* equalizer band for +/-, -1 = none */
+static gboolean select_entry(int index);
 
 /* focused channel for per-channel volume, tied to the entry it was chosen on */
 static int ch_focus = -1;
@@ -60,7 +64,8 @@ static GPtrArray *modals;
 /* HIT_VOL: volume bar of a list row; HIT_DVOL / HIT_DBAL / HIT_DCH: volume bar,
  * balance track and per-channel bars in the details panel (act on the
  * selected entry; HIT_DCH's value is the channel) */
-typedef enum { HIT_KEY, HIT_ROW, HIT_VOL, HIT_DVOL, HIT_DBAL, HIT_DCH, HIT_ITEM, HIT_MODAL } HitKind;
+typedef enum { HIT_KEY, HIT_ROW, HIT_VOL, HIT_DVOL, HIT_DBAL, HIT_DCH, HIT_EQ, HIT_ITEM, HIT_MODAL } HitKind;
+/* HIT_EQ: equalizer band slider (value = band) */
 
 typedef struct {
   int y, x, h, w;
@@ -302,6 +307,30 @@ void ui_move(int delta) {
   app_dirty();
 }
 
+int ui_eq_focus(void) {
+  AuEntry *e = ui_selected();
+  return e && g_strcmp0(e->name, EQ_SINK) == 0 ? eq_focus : -1;
+}
+
+void ui_cycle_eq(int dir) {
+  AuEntry *e = ui_selected();
+  if (!e || g_strcmp0(e->name, EQ_SINK) != 0)
+    return;
+  /* -1 (none) → first … last → none, both ways */
+  eq_focus += dir;
+  if (eq_focus >= EQ_BANDS)
+    eq_focus = -1;
+  else if (eq_focus < -1)
+    eq_focus = EQ_BANDS - 1;
+  app_dirty();
+}
+
+gboolean ui_select_name(AuKind k, const char *name) {
+  ui_set_view(k);
+  AuEntry *e = au_find_name(k, name);
+  return e && select_entry((int)e->index);
+}
+
 int ui_channel_focus(void) {
   AuEntry *e = ui_selected();
   if (ch_focus < 0 || !e || e->kind != ch_kind || e->index != ch_index || ch_focus >= e->vol.channels)
@@ -538,6 +567,35 @@ static void volume_rows(Cursor *c, AuEntry *e) {
   }
 }
 
+#define EQ_W 25 /* band slider: 12 cells each way = 1 dB per cell */
+
+static void eq_rows(Cursor *c) {
+  const char *preset = eq_preset_match();
+  g_autofree char *title = g_strdup_printf("Equalizer · %s", preset ? preset : "custom");
+  section(c, title);
+  int focus = ui_eq_focus();
+  for (int b = 0; b < EQ_BANDS && row_ok(c); b++) {
+    gboolean f = b == focus;
+    float g = eq_gain(b);
+    int f_hz = eq_freqs[b];
+    put(c->y, c->x, 1, C_BLUE, f ? "›" : " ");
+    if (f_hz >= 1000)
+      putf(c->y, c->x + 1, 12, f ? C_TEXT : C_SUB, "%6d kHz", f_hz / 1000);
+    else
+      putf(c->y, c->x + 1, 12, f ? C_TEXT : C_SUB, "%6d Hz", f_hz);
+    int vx = c->x + 14, mid = EQ_W / 2;
+    int pos = mid + (int)lroundf(g * mid / EQ_MAX_DB);
+    hit_slider(c->y, vx, EQ_W, HIT_EQ, b, vx, EQ_W);
+    for (int i = 0; i < EQ_W; i++) {
+      gboolean lit = (i > mid && i <= pos) || (i < mid && i >= pos);
+      put(c->y, vx + i, 1, i == pos && pos != mid ? C_BLUE : i == mid ? C_DIM : lit ? (g > 0 ? C_GREEN : C_PEACH) : C_BORDER,
+          i == pos && pos != mid ? "●" : i == mid ? "┼" : lit ? "━" : "─");
+    }
+    putf(c->y++, vx + EQ_W + 1, c->w - 15 - EQ_W, f ? C_TEXT : C_SUB, "%+.1f dB", g);
+  }
+  kv(c, "Keys", C_DIM, "[ ] band · +/- 1 dB · e menu");
+}
+
 static void options_rows(Cursor *c, AuEntry *e, const char *title) {
   if (!e->options->len)
     return;
@@ -592,6 +650,8 @@ static void draw_details(int y, int x, int h, int w) {
     section(&c, "Volume");
     volume_rows(&c, e);
     options_rows(&c, e, "Ports");
+    if (g_strcmp0(e->name, EQ_SINK) == 0)
+      eq_rows(&c);
   } else {
     if (e->desc && g_strcmp0(e->desc, e->label) != 0)
       kv(&c, "Device", C_SUB, e->desc);
@@ -669,7 +729,8 @@ static void draw_footer(int y, int cols) {
     {{"↑↓", "select", 0},            {"⇥", "view", NCKEY_TAB}},
     {{"c", "channel", 'c'},          {"P", "presets", 'P'}},
     {{"v", "virtual", 'v'},          {"/", "search", '/'}},
-    {{"o", "settings", 'o'},         {"n", "rename", 'n'}},
+    {{"e", "equalizer", 'e'},        {"n", "rename", 'n'}},
+    {{"o", "settings", 'o'},         {NULL, NULL, 0}},
     {{"?", "help", '?'},             {"q", "quit", 'q'}},
   };
   enum { NCOLS = G_N_ELEMENTS(keys) };
@@ -944,6 +1005,12 @@ static void slide_to(int x) {
   if (!e)
     return;
   gboolean ok;
+  if (h->kind == HIT_EQ) {
+    int cell = CLAMP(x - h->bar_x, 0, h->bar_w - 1), mid = h->bar_w / 2;
+    eq_focus = h->value;
+    eq_set_gain(h->value, (float)(cell - mid) * EQ_MAX_DB / mid);
+    return;
+  }
   if (h->kind == HIT_DBAL) {
     int cell = CLAMP(x - h->bar_x, 0, h->bar_w - 1), mid = h->bar_w / 2;
     ok = au_set_balance(e, roundf((float)(cell - mid) / mid * 10) / 10);
@@ -1003,6 +1070,10 @@ uint32_t ui_mouse(const ncinput *ni) {
       return select_entry(h->value) ? (delta < 0 ? '+' : '-') : 0;
     if (!m && h && h->kind == HIT_DVOL)
       return delta < 0 ? '+' : '-';
+    if (!m && h && h->kind == HIT_EQ) {
+      eq_focus = h->value; /* the wheel steps this band */
+      return delta < 0 ? '+' : '-';
+    }
     if (!m && h && h->kind == HIT_DCH) {
       AuEntry *e = ui_selected();
       if (e)
@@ -1041,7 +1112,8 @@ uint32_t ui_mouse(const ncinput *ni) {
     if (right)
       return ' '; /* entry menu */
   }
-  if (left && (h->kind == HIT_VOL || h->kind == HIT_DVOL || h->kind == HIT_DBAL || h->kind == HIT_DCH) &&
+  if (left && (h->kind == HIT_VOL || h->kind == HIT_DVOL || h->kind == HIT_DBAL || h->kind == HIT_DCH ||
+               h->kind == HIT_EQ) &&
       mouse_x >= h->bar_x && mouse_x < h->bar_x + h->bar_w) {
     AuEntry *e = ui_selected();
     if (e) {

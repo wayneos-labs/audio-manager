@@ -1,6 +1,7 @@
 #include "app.h"
 #include "audio.h"
 #include "config.h"
+#include "eq.h"
 #include "preset.h"
 #include "pw.h"
 #include "smart.h"
@@ -357,6 +358,11 @@ static void virtual_show(GPtrArray *mods, gpointer ud) {
 #define BAL_STEP 0.1f
 
 static void step_volume(AuEntry *e, int dir) {
+  int band = ui_eq_focus();
+  if (band >= 0) { /* equalizer output selected with a band picked: 1 dB steps */
+    eq_set_gain(band, eq_gain(band) + dir);
+    return;
+  }
   int ch = ui_channel_focus();
   gboolean ok;
   if (ch >= 0) { /* one channel; same 5% grid as the whole volume */
@@ -607,6 +613,77 @@ static void entry_menu(AuEntry *e) {
   ctx_show(c, l, e->label, NULL, 0, entry_menu_cb);
 }
 
+/* ---------- equalizer ---------- */
+
+enum { E_TOGGLE, E_PRESET, E_TARGET, E_EDIT, E_LIMITER };
+
+static void eq_preset_cb(int idx, gpointer ud) {
+  (void)ud;
+  if (idx >= 0)
+    eq_apply_preset(idx);
+}
+
+static void eq_target_cb(int idx, gpointer ud) {
+  MenuCtx *c = ud;
+  if (idx >= 0)
+    eq_set_target(c->args->pdata[idx]);
+}
+
+static void eq_cb(int idx, gpointer ud) {
+  MenuCtx *c = ud;
+  if (idx < 0)
+    return;
+  switch (g_array_index(c->acts, int, idx)) {
+  case E_TOGGLE: eq_enable(!eq_enabled()); break;
+  case E_LIMITER: eq_set_limiter(!eq_limiter() || !eq_limiter_available()); break;
+  case E_PRESET: {
+    g_autofree char **items = g_new0(char *, eq_npresets + 1);
+    const char *cur = eq_preset_match();
+    int sel = 0;
+    for (int i = 0; i < eq_npresets; i++) {
+      items[i] = (char *)eq_preset_names[i];
+      if (g_strcmp0(cur, eq_preset_names[i]) == 0)
+        sel = i;
+    }
+    ui_menu("Equalizer preset", NULL, items, sel, NULL, eq_preset_cb, NULL, NULL);
+    break;
+  }
+  case E_TARGET: {
+    MenuCtx *t = ctx_plain(NULL);
+    GPtrArray *l = g_ptr_array_new();
+    GPtrArray *outs = au_list(AU_OUTPUT);
+    for (guint i = 0; i < outs->len; i++) {
+      AuEntry *o = outs->pdata[i];
+      if (g_strcmp0(o->name, EQ_SINK) == 0)
+        continue;
+      ctx_add(t, l, 0, o->name, "%s %s", g_strcmp0(o->name, eq_target()) == 0 ? "●" : "○", o->label);
+    }
+    ctx_show(t, l, "Equalizer plays into", NULL, 0, eq_target_cb);
+    break;
+  }
+  case E_EDIT:
+    if (!ui_select_name(AU_OUTPUT, EQ_SINK))
+      app_log(LOG_WARN, "The equalizer output is not there yet");
+    break;
+  }
+}
+
+static void eq_menu(void) {
+  AuEntry *out = eq_target() ? au_find_name(AU_OUTPUT, eq_target()) : NULL;
+  const char *preset = eq_preset_match();
+  MenuCtx *c = ctx_plain(NULL);
+  GPtrArray *l = g_ptr_array_new();
+  ctx_add(c, l, E_TOGGLE, NULL, "%s  Equalizer", eq_enabled() ? "[✓]" : "[ ]");
+  ctx_add(c, l, E_PRESET, NULL, "Preset: %s…", preset ? preset : "custom");
+  ctx_add(c, l, E_LIMITER, NULL, "%s  Limiter  %s", eq_limiter() && eq_limiter_available() ? "[✓]" : "[ ]",
+          eq_limiter_available() ? "(no clipping from boosts, ceiling -1 dB)" : "(needs: sudo apt install swh-plugins)");
+  ctx_add(c, l, E_TARGET, NULL, "Plays into: %s…", out ? out->label : eq_target() ? eq_target() : "default output");
+  if (eq_enabled())
+    ctx_add(c, l, E_EDIT, NULL, "Edit bands  (Outputs › Equalizer, [ ] and +/-, or drag)");
+  ctx_show(c, l, "Equalizer", "10 bands, ±12 dB. Switching it on adds an \"Equalizer\" output and makes it the "
+           "default; it runs in PipeWire's filter-chain service and stays across restarts.", 0, eq_cb);
+}
+
 /* ---------- presets ---------- */
 
 enum { P_SAVE, P_APPLY, P_DELETE };
@@ -820,6 +897,7 @@ static void show_help(void) {
           "v  virtual devices: combined output, loopback, noise-suppressed mic\n"
           "P  presets: save / apply defaults, volumes, ports and card profiles\n"
           "n  rename an output, input or card (empty name = its own name again)\n"
+          "e  equalizer: on/off, preset, output · on the Equalizer output: [ ] band, +/- 1 dB\n"
           "Apps get their last volume, mute, balance and device back (settings: o)\n"
           "↑↓/jk  select        PgUp/PgDn  page       g/G  first/last\n"
           "⇥  next view (playback · recording · outputs · inputs · cards)\n"
@@ -850,6 +928,7 @@ static void handle_key(const ncinput *ni) {
   case 'o': settings_menu(0); return;
   case 'v': au_modules_fetch(virtual_show, NULL); return;
   case 'P': presets_menu(); return;
+  case 'e': eq_menu(); return;
   case NCKEY_TAB: ui_cycle_view(ncinput_shift_p(ni) ? -1 : 1); return;
   case '1': case '2': case '3': case '4': case '5': ui_set_view(k - '1'); return;
   case '/': ui_prompt("Search", "Filter by name:", "", FALSE, NULL, search_cb, NULL, NULL); return;
@@ -866,6 +945,8 @@ static void handle_key(const ncinput *ni) {
   case 'm': toggle_mute(e); break;
   case 'c': ui_cycle_channel(); break;
   case 'n': rename_entry(e); break;
+  case '[': ui_cycle_eq(-1); break;
+  case ']': ui_cycle_eq(1); break;
   case '<': case ',': step_balance(e, -1); break;
   case '>': case '.': step_balance(e, 1); break;
   case 'd': device_action(e); break;
@@ -954,6 +1035,7 @@ int main(int argc, char **argv) {
 
   log_open("tui");
   config_load();
+  eq_load();
 
   /* OSC 0: terminal window title */
   fputs("\033]0;" APP_WINDOW_TITLE "\007", stdout);

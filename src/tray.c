@@ -2,6 +2,7 @@
 #include "app.h"
 #include "audio.h"
 #include "config.h"
+#include "eq.h"
 #include "preset.h"
 #include "smart.h"
 #include <gio/gio.h>
@@ -158,6 +159,11 @@ static void open_cb(gpointer ud) { open_ui(ud); }
 
 static void preset_cb(gpointer ud) { preset_apply(ud); }
 
+static void eq_cb(gpointer ud) {
+  (void)ud;
+  eq_enable(!eq_enabled());
+}
+
 static void quit_cb(gpointer ud) {
   (void)ud;
   app_log(LOG_INFO, "Quit from indicator");
@@ -193,6 +199,8 @@ static void build_menu(void) {
   device_section(AU_OUTPUT, "Output");
   menu_add(NULL, M_SEPARATOR, NULL, NULL, NULL);
   device_section(AU_INPUT, "Microphone");
+  menu_add(NULL, M_SEPARATOR, NULL, NULL, NULL);
+  menu_add("Equalizer", M_CHECK | (eq_enabled() ? M_CHECKED : 0) | (au_ready() ? 0 : M_DISABLED), eq_cb, NULL, NULL);
   menu_add(NULL, M_SEPARATOR, NULL, NULL, NULL);
   g_auto(GStrv) presets = preset_names();
   for (char **p = presets; *p; p++) {
@@ -274,7 +282,8 @@ static void ui_vanished(GDBusConnection *c, const char *name, gpointer ud) {
   if (!ui_open)
     return;
   ui_open = FALSE;
-  config_load(); /* pick up settings, per-app memory and aliases the terminal UI saved */
+  config_load(); /* pick up settings, per-app memory, aliases and EQ the terminal UI saved */
+  eq_load();
   au_relabel();
   smart_set_paused(FALSE);
   app_log(LOG_INFO, "Terminal UI closed — background automation resumed");
@@ -295,6 +304,7 @@ static void on_acquired(GDBusConnection *c, const char *name, gpointer ud) {
   started = TRUE;
   log_open("tray");
   config_load();
+  eq_load();
   app_on_dirty(schedule_update);
   au_set_alias_fn(config_alias);
   au_init(smart_new_entry);
