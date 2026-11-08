@@ -1,0 +1,38 @@
+# audio-manager
+
+Modern TUI audio mixer for Ubuntu that handles all PC sound settings. Sibling of `../bluetooth-manager` — keep the same stack, structure, UI look, keys, tray mode and code style; reuse its code where possible.
+
+## Features (all of them)
+- System: default output/input, master volume (>100% boost), mute, balance / per-channel volume, live peak meters
+- Per app: playback + recording streams — volume, mute, balance, move to another device, remember per app
+- Devices: sinks, sources, monitors; card profiles (e.g. A2DP/HFP, HDMI, analog), ports (speaker/headphone/mic jack), hotplug auto-switch
+- PipeWire settings: sample rate, quantum/latency (`pw-metadata`), virtual devices: combined sink, loopback, noise suppression / echo cancel, equalizer (filter-chain)
+- Event/notification sound volume; profiles/presets save+restore
+
+## Stack
+- C17, CMake (CLion project)
+- Audio: libpulse async API on pipewire-pulse (`libpulse-dev`, `libpulse-mainloop-glib` → GLib loop), `pa_context_subscribe` for events, peak-detect streams for meters — no `pactl` output parsing; `pw-metadata`/`pw-dump` only for PipeWire-only settings (rate, quantum)
+- UI: notcurses (`libnotcurses-dev`) · Event loop: GLib main loop
+- `--tray` background mode + `gnome-shell-extension/`, like bluetooth-manager
+
+## Target system
+Ubuntu 24.04, PipeWire 1.0.5
+
+## Build
+cmake -B build && cmake --build build
+./build/audio-manager            # TUI;  --tray for background indicator
+
+## Layout (src/)
+- `audio.c` libpulse model (context, subscribe, per-kind entry lists, auto-reconnect)
+- `smart.c` automation shared by TUI and tray (hotplug auto-switch, per-app memory, default for new virtual devices)
+- `tray.c` `--tray` background mode (pauses automation while TUI owns `…UI` bus name, no meters) · D-Bus iface `io.github.audio_manager.Tray` used by `gnome-shell-extension/` (stock audio-volume-* icon, left/right/middle click, scroll = volume)
+- `pw.c` PipeWire clock settings via `pw-metadata -n settings` (force-rate / force-quantum, runtime only)
+- `ui.c` notcurses rendering + modals, views: Playback · Recording · Outputs · Inputs · Cards · `main.c` keys, menus, loop · `config.c` ini
+
+## Notes
+- Reference project: `../bluetooth-manager` (read its `.claude/CLAUDE.md`, `src/`, README first).
+- Config: `~/.config/audio-manager/config.ini` · log: `~/.local/state/audio-manager/events.log`
+- Per-app memory: `[app play:<app id>]` groups in config.ini; WirePlumber also restores stream volumes on its own.
+- Meters: PEAK_DETECT record streams (own source-outputs hidden). On PipeWire a sink's `monitor_source` = sink index. Null-sink monitors deliver no data here — test meters on real devices.
+- notcurses 3.0.7: lone Esc arrives as Alt+next key (see bluetooth-manager `main.c`).
+- New deps need approval. Keep audio logic separable from UI.
