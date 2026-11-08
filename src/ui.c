@@ -198,20 +198,13 @@ static float level_frac(float v) {
   return v <= 0.001f ? 0 : CLAMP((20 * log10f(v) + 60) / 60, 0, 1);
 }
 
-/* horizontal level meter with 1/8-cell resolution; green, yellow above -12 dB, red above -3 dB */
+/* horizontal level meter drawn like vol_bar(); green, yellow above -12 dB, red above -3 dB */
 static void meter(int y, int x, int w, float v) {
-  static const char *part[] = {"", "▏", "▎", "▍", "▌", "▋", "▊", "▉"};
-  int eighths = (int)(level_frac(v) * w * 8 + 0.5f);
+  int full = (int)(level_frac(v) * w + 0.5f);
   for (int i = 0; i < w; i++) {
     float pos = (i + 1.0f) / w;
     uint32_t col = pos > 0.95f ? C_RED : pos > 0.8f ? C_YELLOW : C_GREEN;
-    int n = CLAMP(eighths - i * 8, 0, 8);
-    if (n == 8)
-      put(y, x + i, 1, col, "█");
-    else if (n)
-      put(y, x + i, 1, col, part[n]);
-    else
-      put(y, x + i, 1, C_SEL, "·");
+    put(y, x + i, 1, i < full ? col : C_BORDER, i < full ? "━" : "─");
   }
 }
 
