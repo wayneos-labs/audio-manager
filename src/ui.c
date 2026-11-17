@@ -7,11 +7,11 @@
 #include <stdarg.h>
 #include <string.h>
 
-/* Catppuccin Mocha */
-#define C_BG     0x1e1e2e
-#define C_SURF   0x313244
-#define C_SEL    0x45475a
-#define C_BORDER 0x585b70
+/* Catppuccin Mocha; base shades tinted plum (studio) */
+#define C_BG     0x1c1424
+#define C_SURF   0x2f2139
+#define C_SEL    0x473354
+#define C_BORDER 0x695078
 #define C_TEXT   0xcdd6f4
 #define C_SUB    0xa6adc8
 #define C_DIM    0x6c7086
@@ -22,7 +22,7 @@
 #define C_MAUVE  0xcba6f7
 #define C_TEAL   0x94e2d5
 #define C_PEACH  0xfab387
-#define C_HOVER  0x3a3c50
+#define C_HOVER  0x3a2a46
 
 static struct notcurses *nc;
 static struct ncplane *P;

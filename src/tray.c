@@ -115,7 +115,8 @@ static void set_icon(const char *name) {
  * dimmed while the default output is muted or the sound server is gone */
 static void update_icon(void) {
   AuEntry *out = au_default(AU_OUTPUT);
-  set_icon(!out || out->mute || au_percent(out) == 0 ? "audio-manager-muted-symbolic" : "audio-manager-symbolic");
+  set_icon(!out || out->mute || au_percent(out) == 0 ? "audio-manager-muted-symbolic"
+           : ui_open ? "audio-manager-open-symbolic" : "audio-manager-symbolic");
 }
 
 static void menu_item_free(MenuItem *it) {
@@ -277,6 +278,7 @@ static void ui_appeared(GDBusConnection *c, const char *name, const char *owner,
   ui_open = TRUE;
   smart_set_paused(TRUE);
   app_log(LOG_INFO, "Terminal UI opened — background automation paused");
+  update_icon();
 }
 
 static void ui_vanished(GDBusConnection *c, const char *name, gpointer ud) {
@@ -289,6 +291,7 @@ static void ui_vanished(GDBusConnection *c, const char *name, gpointer ud) {
   au_relabel();
   smart_set_paused(FALSE);
   app_log(LOG_INFO, "Terminal UI closed — background automation resumed");
+  update_icon();
 }
 
 /* ---------- lifecycle ---------- */
