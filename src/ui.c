@@ -809,22 +809,18 @@ static void draw_log(int y, int x, int h, int w) {
   scrollbar(SC_LOG);
 }
 
-#define FOOTER_ROWS 2
+#define FOOTER_ROWS 3
 
-/* all shortcuts as a table: each column holds two related keys */
+/* all shortcuts as a table: each column holds three related keys */
 static void draw_footer(int y, int cols) {
   static const struct { const char *key, *label; uint32_t code; } keys[][FOOTER_ROWS] = {
-    {{"⏎", "menu", NCKEY_ENTER},     {"m", "mute", 'm'}},
-    {{"+", "louder", '+'},           {"-", "quieter", '-'}},
-    {{"<", "left", '<'},             {">", "right", '>'}},
-    {{"d", "default/move", 'd'},     {"p", "port/profile", 'p'}},
-    {{"↑↓", "select", 0},            {"⇥", "view", NCKEY_TAB}},
-    {{"c", "channel", 'c'},          {"P", "presets", 'P'}},
-    {{"v", "virtual", 'v'},          {"/", "search", '/'}},
-    {{"e", "equalizer", 'e'},        {"n", "rename", 'n'}},
-    {{"J", "details ↓", 'J'},        {"K", "details ↑", 'K'}},
-    {{"o", "settings", 'o'},         {NULL, NULL, 0}},
-    {{"?", "help", '?'},             {"q", "quit", 'q'}},
+    {{"⏎", "menu", NCKEY_ENTER},     {"m", "mute", 'm'},           {"d", "default/move", 'd'}},
+    {{"+", "louder", '+'},           {"-", "quieter", '-'},        {"c", "channel", 'c'}},
+    {{"<", "left", '<'},             {">", "right", '>'},          {"p", "port/profile", 'p'}},
+    {{"↑↓", "select", 0},            {"⇥", "view", NCKEY_TAB},     {"/", "search", '/'}},
+    {{"e", "equalizer", 'e'},        {"P", "presets", 'P'},        {"v", "virtual", 'v'}},
+    {{"J", "details ↓", 'J'},        {"K", "details ↑", 'K'},      {"n", "rename", 'n'}},
+    {{"o", "settings", 'o'},         {"?", "help", '?'},           {"q", "quit", 'q'}},
   };
   enum { NCOLS = G_N_ELEMENTS(keys) };
   int width[NCOLS], total = 0, shown = 0;
