@@ -978,6 +978,7 @@ static void show_help(void) {
           "↑↓/jk  select        PgUp/PgDn  page       g/G  first/last\n"
           "⇥  next view (playback · recording · outputs · inputs · cards)\n"
           "/  search    Esc  clear search    o  settings    q  quit\n"
+          "J/K  scroll the details · mouse wheel scrolls details and events · scrollbars can be dragged\n"
           "Mouse: click selects, right-click opens the menu. Click or drag a volume bar\n"
           "or the balance track (details) to set it; the wheel over them steps it,\n"
           "elsewhere it scrolls. Header, footer and list title are clickable.\n"
@@ -998,6 +999,8 @@ static void handle_key(const ncinput *ni) {
   case NCKEY_UP: case 'k': ui_move(-1); return;
   case NCKEY_DOWN: case 'j': ui_move(1); return;
   case NCKEY_PGUP: ui_move(-10); return;
+  case 'J': ui_scroll_details(1); return;
+  case 'K': ui_scroll_details(-1); return;
   case NCKEY_PGDOWN: ui_move(10); return;
   case NCKEY_HOME: case 'g': ui_move(-100000); return;
   case NCKEY_END: case 'G': ui_move(100000); return;

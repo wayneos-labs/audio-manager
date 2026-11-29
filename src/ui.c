@@ -64,7 +64,7 @@ static GPtrArray *modals;
 /* HIT_VOL: volume bar of a list row; HIT_DVOL / HIT_DBAL / HIT_DCH: volume bar,
  * balance track and per-channel bars in the details panel (act on the
  * selected entry; HIT_DCH's value is the channel) */
-typedef enum { HIT_KEY, HIT_ROW, HIT_VOL, HIT_DVOL, HIT_DBAL, HIT_DCH, HIT_EQ, HIT_ITEM, HIT_MODAL } HitKind;
+typedef enum { HIT_KEY, HIT_ROW, HIT_VOL, HIT_DVOL, HIT_DBAL, HIT_DCH, HIT_EQ, HIT_ITEM, HIT_MODAL, HIT_SCROLL } HitKind;
 /* HIT_EQ: equalizer band slider (value = band) */
 
 typedef struct {
@@ -78,6 +78,20 @@ static GArray *hits;
 static int mouse_y = -1, mouse_x = -1;
 static gboolean mouse_inert; /* a modal covers the screen: no hover below it */
 static Hit last_hover;
+/* Scrollable panels: top = first visible content row, len = content rows,
+ * view = visible rows starting at screen row y; x/w = panel, bar_x = scrollbar. */
+typedef struct {
+  int top, len, view;
+  int y, x, w, bar_x;
+  gboolean follow; /* stick to the end (event log) */
+} Scroll;
+enum { SC_LIST, SC_DETAILS, SC_LOG, N_SC };
+static Scroll scrolls[N_SC] = {[SC_LOG] = {.follow = TRUE}};
+static Scroll *sb_drag; /* scrollbar being dragged */
+/* details content is drawn with a row offset, clipped to the visible rows */
+static int clip_top = G_MININT, clip_bot = G_MAXINT, y_shift;
+static int det_kind = -1; /* entry shown in the details (kind + index) */
+static guint32 det_index;
 static gboolean have_hover;
 static gboolean button_down;
 static gboolean sliding; /* left button held on a slider */
@@ -117,12 +131,19 @@ static int fit(const char *s, int cols, int *width) {
   return p - s;
 }
 
+/* hits inside the scrolled details follow the row offset; off-screen ones are dropped */
 static void hit_add(int y, int x, int h, int w, HitKind kind, int value) {
+  y -= y_shift;
+  if (y < clip_top || y >= clip_bot)
+    return;
   Hit hit = {y, x, h, w, kind, value, 0, 0};
   g_array_append_val(hits, hit);
 }
 
 static void hit_slider(int y, int x, int w, HitKind kind, int value, int bar_x, int bar_w) {
+  y -= y_shift;
+  if (y < clip_top || y >= clip_bot)
+    return;
   Hit hit = {y, x, 1, w, kind, value, bar_x, bar_w};
   g_array_append_val(hits, hit);
 }
@@ -150,6 +171,9 @@ static int put(int y, int x, int maxw, uint32_t fg, const char *s) {
   int bytes = fit(s, maxw, &w);
   if (!bytes)
     return 0;
+  y -= y_shift;
+  if (y < clip_top || y >= clip_bot)
+    return w;
   ncplane_set_fg_rgb(P, fg);
   ncplane_putnstr_yx(P, y, x, bytes, s);
   return w;
@@ -385,6 +409,47 @@ void ui_set_search(const char *s) {
   app_dirty();
 }
 
+/* ---------- scrolling ---------- */
+
+static void scroll_set(Scroll *s, int top) {
+  s->top = CLAMP(top, 0, MAX(0, s->len - s->view));
+  s->follow = s->top >= s->len - s->view;
+}
+
+/* thumb on the panel's right border; its size and position follow the view */
+static void scrollbar(int id) {
+  Scroll *s = &scrolls[id];
+  if (s->len <= s->view || s->view < 1)
+    return;
+  int th = MAX(1, s->view * s->view / s->len);
+  int ty = (s->view - th) * s->top / (s->len - s->view);
+  gboolean hov = sb_drag == s || (!sb_drag && hovered(s->y, s->bar_x, s->view, 1));
+  for (int i = ty; i < ty + th; i++)
+    put(s->y + i, s->bar_x, 1, hov ? C_BLUE : C_SUB, "┃");
+  hit_add(s->y, s->bar_x, s->view, 1, HIT_SCROLL, id);
+}
+
+/* scrollbar click/drag: content position for a screen row */
+static int scroll_pos(Scroll *s, int row) {
+  int r = CLAMP(row - s->y, 0, s->view - 1);
+  return s->view > 1 ? r * MAX(0, s->len - s->view) / (s->view - 1) : 0;
+}
+
+static Scroll *scroll_at(int y, int x) {
+  for (int i = 0; i < N_SC; i++) {
+    Scroll *s = &scrolls[i];
+    if (y >= s->y && y < s->y + s->view && x >= s->x && x < s->x + s->w)
+      return s;
+  }
+  return NULL;
+}
+
+void ui_scroll_details(int delta) {
+  Scroll *s = &scrolls[SC_DETAILS];
+  scroll_set(s, s->top + delta);
+  app_dirty();
+}
+
 #define VOL_W 18   /* bar + percentage column */
 #define DBAR_W 18  /* details panel bars: 12 cells = 100%, 18 = 150% */
 #define METER_W 10 /* level meter left of it */
@@ -458,6 +523,7 @@ static void draw_list(int y, int x, int h, int w) {
                     : !au_ready() ? "Not connected to the sound server"
                     : view <= AU_RECORDING ? "No app is using audio right now" : "Nothing here";
     put(y + h / 2, x + MAX(2, (w - text_w(msg)) / 2), w - 4, C_DIM, msg);
+    scrolls[SC_LIST].view = 0;
     return;
   }
   int sel = sync_sel(list);
@@ -468,6 +534,10 @@ static void draw_list(int y, int x, int h, int w) {
   scroll = CLAMP(scroll, 0, MAX(0, n - inner));
   for (int i = 0; i < inner && scroll + i < n; i++)
     draw_row(y + 2 + i, x + 1, w - 2, list->pdata[scroll + i], scroll + i == sel);
+  /* the list scrolls with the selection; its bar only shows and sets it */
+  Scroll *s = &scrolls[SC_LIST];
+  *s = (Scroll){.top = scroll, .len = n, .view = inner, .y = y + 2, .x = x, .w = w, .bar_x = x + w - 1};
+  scrollbar(SC_LIST);
   if (n > inner) {
     bg(C_BG);
     putf(y + h - 1, x + w - 12, 10, C_DIM, " %d/%d ", sel + 1, n);
@@ -621,9 +691,19 @@ static void draw_details(int y, int x, int h, int w) {
   AuEntry *e = ui_selected();
   if (!e) {
     put(y + 2, x + 3, w - 6, C_DIM, "Select an entry");
+    scrolls[SC_DETAILS].view = 0;
     return;
   }
-  Cursor c = {.y = y + 1, .x = x + 2, .w = w - 4, .bottom = y + h - 1};
+  Scroll *s = &scrolls[SC_DETAILS];
+  if (det_kind != (int)e->kind || det_index != e->index) { /* new selection starts at the top */
+    det_kind = e->kind;
+    det_index = e->index;
+    s->top = 0;
+  }
+  s->y = y + 1, s->x = x, s->w = w, s->bar_x = x + w - 1, s->view = h - 2;
+  scroll_set(s, s->top); /* len is from the last frame */
+  Cursor c = {.y = y + 1, .x = x + 2, .w = w - 4, .bottom = G_MAXINT};
+  clip_top = y + 1, clip_bot = y + h - 1, y_shift = s->top;
   bg(C_BG);
   bold(TRUE);
   put(c.y++, c.x, c.w, C_TEXT, e->label);
@@ -672,6 +752,9 @@ static void draw_details(int y, int x, int h, int w) {
   g_autofree char *idx = g_strdup_printf("#%u", e->index);
   kv(&c, "Index", C_SUB, idx);
   kv(&c, "Driver", C_SUB, e->driver);
+  s->len = c.y - (y + 1);
+  clip_top = G_MININT, clip_bot = G_MAXINT, y_shift = 0;
+  scrollbar(SC_DETAILS);
 }
 
 /* ---------- header, log, footer ---------- */
@@ -708,9 +791,10 @@ static void draw_log(int y, int x, int h, int w) {
   box(y, x, h, w, C_BORDER, C_BG, " Events ", C_BLUE);
   GQueue *q = app_logs();
   int lines = h - 2;
-  GList *l = q->tail;
-  for (int i = 1; i < lines && l && l->prev; i++)
-    l = l->prev;
+  Scroll *s = &scrolls[SC_LOG];
+  s->len = q->length, s->view = lines, s->y = y + 1, s->x = x, s->w = w, s->bar_x = x + w - 1;
+  scroll_set(s, s->follow ? s->len : s->top); /* follow: newest at the bottom */
+  GList *l = g_queue_peek_nth_link(q, s->top);
   static const char *glyph[] = {"·", "✔", "⚠", "✖"};
   static const uint32_t col[] = {C_SUB, C_GREEN, C_YELLOW, C_RED};
   for (int row = 0; l && row < lines; l = l->next, row++) {
@@ -722,6 +806,7 @@ static void draw_log(int y, int x, int h, int w) {
     put(yy, x + 11, 1, col[e->level], glyph[e->level]);
     put(yy, x + 13, w - 15, e->level == LOG_INFO ? C_TEXT : col[e->level], e->msg);
   }
+  scrollbar(SC_LOG);
 }
 
 #define FOOTER_ROWS 2
@@ -737,6 +822,7 @@ static void draw_footer(int y, int cols) {
     {{"c", "channel", 'c'},          {"P", "presets", 'P'}},
     {{"v", "virtual", 'v'},          {"/", "search", '/'}},
     {{"e", "equalizer", 'e'},        {"n", "rename", 'n'}},
+    {{"J", "details ↓", 'J'},        {"K", "details ↑", 'K'}},
     {{"o", "settings", 'o'},         {NULL, NULL, 0}},
     {{"?", "help", '?'},             {"q", "quit", 'q'}},
   };
@@ -1042,14 +1128,17 @@ uint32_t ui_mouse(const ncinput *ni) {
   gboolean button = ni->id >= NCKEY_BUTTON1 && ni->id <= NCKEY_BUTTON3;
   if (button && ni->evtype == NCTYPE_RELEASE) {
     button_down = sliding = FALSE;
+    sb_drag = NULL;
     return 0;
   }
   /* A held button repeats presses while moving. If a release got lost (button
    * let go outside the window) the next real click comes much later: don't
    * treat that as a drag of whatever was held before. */
   gint64 now = g_get_monotonic_time();
-  if (button && now - last_button > G_USEC_PER_SEC)
+  if (button && now - last_button > G_USEC_PER_SEC) {
     button_down = sliding = FALSE;
+    sb_drag = NULL;
+  }
   if (button)
     last_button = now;
   gboolean drag = button && button_down;
@@ -1057,6 +1146,19 @@ uint32_t ui_mouse(const ncinput *ni) {
     button_down = TRUE;
   if (drag && sliding) {
     slide_to(mouse_x);
+    return 0;
+  }
+  if (!m && ni->id == NCKEY_BUTTON1 && (sb_drag || (!drag && h && h->kind == HIT_SCROLL))) {
+    if (!sb_drag)
+      sb_drag = &scrolls[h->value]; /* keeps tracking when the pointer leaves the bar */
+    if (sb_drag == &scrolls[SC_LIST]) { /* the list follows its selection */
+      g_autoptr(GPtrArray) list = visible();
+      int r = CLAMP(mouse_y - sb_drag->y, 0, sb_drag->view - 1);
+      select_idx(list, sb_drag->view > 1 ? r * ((int)list->len - 1) / (sb_drag->view - 1) : 0);
+    } else {
+      scroll_set(sb_drag, scroll_pos(sb_drag, mouse_y));
+    }
+    app_dirty();
     return 0;
   }
 
@@ -1089,6 +1191,12 @@ uint32_t ui_mouse(const ncinput *ni) {
     }
     if (!m && h && h->kind == HIT_DBAL)
       return delta < 0 ? '>' : '<';
+    Scroll *s = m ? NULL : scroll_at(mouse_y, mouse_x);
+    if (s && s != &scrolls[SC_LIST]) { /* the list keeps moving its selection */
+      scroll_set(s, s->top + delta * 2);
+      app_dirty();
+      return 0;
+    }
     if (!m)
       return delta < 0 ? NCKEY_UP : NCKEY_DOWN;
     if (m->kind == M_MENU && m->items->len) {

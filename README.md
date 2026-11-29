@@ -86,6 +86,7 @@ The extension finds the terminal window by its title ("Audio Manager"), which th
 | `↑`/`↓` or `k`/`j` | Previous / next entry |
 | `PgUp`/`PgDn` | Up / down 10 entries |
 | `Home`/`g` · `End`/`G` | First / last entry |
+| `J` / `K` | Scroll the details down / up |
 | `Tab` / `Shift+Tab` | Next / previous view |
 | `1` `2` `3` `4` `5` | Playback · Recording · Outputs · Inputs · Cards |
 | `/` | Search by name |

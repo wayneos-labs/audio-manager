@@ -23,6 +23,7 @@ int ui_eq_focus(void);
 void ui_cycle_eq(int dir);
 gboolean ui_select_name(AuKind k, const char *name); /* switch view and select */
 void ui_move(int delta);
+void ui_scroll_details(int delta);
 void ui_cycle_view(int dir);  /* +1 next, -1 previous */
 void ui_set_view(int v);      /* 0..4: Playback, Recording, Outputs, Inputs, Cards */
 void ui_set_search(const char *s);
