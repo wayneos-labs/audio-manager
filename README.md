@@ -52,7 +52,7 @@ Use a terminal of at least 72×20 with UTF-8 and true color for the intended loo
 
 See [Keyboard shortcuts](#keyboard-shortcuts) for the full list; `?` shows them inside the app.
 
-**Mouse**: click selects, right-click opens the entry menu. Click or drag a volume bar (list rows and details) or the balance track (details) to set it; the wheel over them steps it, elsewhere it scrolls. Footer shortcuts, the view tabs in the header and the list title are clickable; clickable elements highlight on hover. In menus, hovering selects and clicking chooses; clicking outside closes. Use Shift+drag to select text.
+**Mouse**: click selects, right-click opens the entry menu. Click or drag a volume bar (list rows and details) or the balance track (details) to set it; the wheel over them steps it. Elsewhere the wheel moves through the list, and scrolls the details and the event log when over them. Scrollbars on the right edge of list, details and log can be clicked and dragged. Footer shortcuts, the view tabs in the header and the list title are clickable; clickable elements highlight on hover. In menus, hovering selects and clicking chooses; clicking outside closes. Use Shift+drag to select text.
 
 ## Top-bar indicator (background mode)
 
@@ -138,7 +138,9 @@ A single `Esc` only takes effect together with the next key press (a notcurses 3
 | Right-click | Entry menu |
 | Click / drag a volume, channel, balance or band bar | Set it |
 | Wheel over a bar | Step it (volume 5%, balance 10%, band 1 dB) |
-| Wheel elsewhere | Scroll |
+| Wheel over the list | Move the selection |
+| Wheel over details or the event log | Scroll them |
+| Click / drag a scrollbar (right edge of list, details, log) | Jump / scroll there |
 | Click a view tab, the list title or a footer shortcut | Same as its key |
 | Click outside a menu | Close it |
 | `Shift`+drag | Select text (terminal) |
