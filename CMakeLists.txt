@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-project(audio-manager C)
+project(audio-manager VERSION 0.1.0 LANGUAGES C)
+set(APP_VERSION "${PROJECT_VERSION}-alpha")
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -23,6 +24,7 @@ add_executable(audio-manager
   src/eq.c
   src/config.c)
 target_link_libraries(audio-manager PRIVATE PkgConfig::DEPS m)
+target_compile_definitions(audio-manager PRIVATE APP_VERSION="${APP_VERSION}")
 target_compile_options(audio-manager PRIVATE -Wall -Wextra)
 
 include(GNUInstallDirs)

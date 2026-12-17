@@ -765,6 +765,7 @@ static void draw_header(int cols) {
   bold(TRUE);
   int x = put(0, 1, cols, C_BLUE, " ♪ Audio Manager ") + 1;
   bold(FALSE);
+  x += put(0, x, cols - x, C_DIM, "v" APP_VERSION " ");
   for (guint i = 0; i < G_N_ELEMENTS(view_names); i++) {
     g_autofree char *v = g_strdup_printf(" %s ", view_names[i]);
     if ((int)i == view) {
