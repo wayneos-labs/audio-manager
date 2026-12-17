@@ -21,6 +21,16 @@ Interactive terminal audio mixer for Ubuntu. Talks to PipeWire through libpulse 
 - **Virtual devices** (`v`): combined output (all outputs at once), loopback (hear an input on an output), noise-suppressed microphone (WebRTC echo cancellation + noise suppression). They are kept across PipeWire restarts.
 - **PipeWire settings** (`o`): fix the sample rate (44.1–192 kHz) and buffer size / latency (quantum), applied immediately and kept across restarts.
 
+## Install a release
+
+Ubuntu 24.04: download the `.deb` from [Releases](https://github.com/wayneos-labs/audio-manager/releases) and install it with apt, which also installs the required packages:
+
+```sh
+sudo apt install ./audio-manager_*_amd64.deb
+```
+
+Each release also has a `.tar.gz` for `/usr/local` (`sudo tar -xzf audio-manager-*-ubuntu24.04-amd64.tar.gz -C /usr/local`). It installs no dependencies.
+
 ## Requirements
 
 Ubuntu 24.04 (or similar) with PipeWire (pipewire-pulse) or PulseAudio.
