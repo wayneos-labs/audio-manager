@@ -1,0 +1,59 @@
+# Builds the Ubuntu 24.04 .deb and .tar.gz. On a v* tag they are attached to
+# that tag's release (created if missing); a manual run only builds.
+name: Release packages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+            libglib2.0-dev libnotcurses-core-dev libpulse-dev
+
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+
+      - name: Package
+        working-directory: build
+        run: |
+          cpack -G DEB -D CPACK_STRIP_FILES=ON
+          DESTDIR="$PWD/stage" cmake --install . --prefix /usr/local --strip
+          version=$(dpkg-deb -f *.deb Version | tr '~' '-')
+          tar -C stage/usr/local --owner=0 --group=0 \
+            -czf "${{ github.event.repository.name }}-$version-ubuntu24.04-amd64.tar.gz" .
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Check tag against CMakeLists.txt version
+        if: github.ref_type == 'tag'
+        run: |
+          if [ "${GITHUB_REF_NAME#v}" != "$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $VERSION in CMakeLists.txt"
+            exit 1
+          fi
+
+      - name: Attach to release
+        if: github.ref_type == 'tag'
+        working-directory: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            pre=; case "$tag" in *-*) pre=--prerelease;; esac
+            gh release create "$tag" --verify-tag --title "$tag" --generate-notes $pre
+          fi
+          gh release upload "$tag" *.deb *.tar.gz --clobber
