@@ -39,7 +39,7 @@ install(DIRECTORY gnome-shell-extension/
 install(CODE "
   find_program(GTK_ICON_CACHE gtk-update-icon-cache)
   set(icons \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/icons/hicolor\")
-  if(GTK_ICON_CACHE AND NOT \"\$ENV{DESTDIR}\")
+  if(GTK_ICON_CACHE AND \"\$ENV{DESTDIR}\" STREQUAL \"\")
     message(STATUS \"Updating icon cache: \${icons}\")
     execute_process(COMMAND \${GTK_ICON_CACHE} -q -t -f \${icons})
   endif()
